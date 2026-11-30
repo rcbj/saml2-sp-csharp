@@ -3,13 +3,18 @@
 
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+#if IYA_PEP
 using IyaSec.IyaPep;
+#endif
 
 namespace IyaSec.Saml;
 
 /// <summary>
 /// Wires <c>IyaSec.IyaPep</c> into this service provider. The PEP knows no SAML.
-/// Thumbprints are <see cref="SigningKey.PemThumbprint"/> only.
+/// Thumbprints are <c>SigningKey.PemThumbprint</c> only. The members that
+/// touch the PEP are compiled only with it (<c>-p:IyaPep=true</c>, as the
+/// Rust crate's <c>pep</c> feature); the Shared Signals client identity and
+/// the section's paths are read either way.
 /// </summary>
 public static class EmbeddedPep
 {
@@ -46,6 +51,7 @@ public static class EmbeddedPep
         return mapped;
     }
 
+#if IYA_PEP
     public static Pep Build(IReadOnlyDictionary<string, object?> section, string? idpEntityId, string? entityId, string? spKeyPem, string? ssfClientKeyPem)
     {
         PepConfig config;
@@ -186,6 +192,8 @@ public static class EmbeddedPep
         return SameElement(left.RootElement, right.RootElement);
     }
 
+#endif
+
     internal static (string Cert, string Key)? SsfClient(object? ssf, string baseDir)
     {
         if (ssf is not Dictionary<string, object?> block) return null;
@@ -281,6 +289,7 @@ public static class EmbeddedPep
         return value;
     }
 
+#if IYA_PEP
     static JNode OneOrMany(List<string>? values)
     {
         if (values == null || values.Count == 0) return JNode.Array();
@@ -317,4 +326,5 @@ public static class EmbeddedPep
                 return left.GetRawText() == right.GetRawText();
         }
     }
+#endif
 }

@@ -51,9 +51,22 @@ If the application's entry restricts its Shared Signals streams with `ssfAllowed
 
 ## Build
 
-The image clones `https://github.com/rcbj/iya-pep-csharp.git`, checks out `79cee5a8908fdcc5e08d0fcedceb60b582f79692`, and packs `IyaSec.IyaPep` 0.1.0 with `-p:IsPackable=true` into `/nupkg`. `nuget.config` names that folder and nuget.org. The SDK stays `mcr.microsoft.com/dotnet/sdk:10.0`. Do not run the .NET SDK on the host. The unit suite is `docker build --target test .`, and the PEP tests do not skip.
+The PEP is optional, as the Rust crate's `pep` feature is:
 
-There is no feature flag. A `pep` section is ignored only when it is absent. A section that names no `mode` is `local`.
+- **A plain build has no PEP.** `dotnet build` needs nothing beyond nuget.org. A configuration with a `pep` section is refused when it is read: `pep is configured, and this build has no embedded PEP (build IyaSec.Saml2Sp with -p:IyaPep=true; see docs/remote-pep.md)`. A `pep: null` is no section. `ConfigFile.PepBuilt` says which build this is.
+- **`-p:IyaPep=true` builds it in** (the `IYA_PEP` constant, `Directory.Build.props`), against `IyaSec.IyaPep` packed from [iya-pep-csharp](https://github.com/rcbj/iya-pep-csharp) at the commit `iya-pep.commit` names. The pin is a full SHA, never a branch.
+
+  ```sh
+  sh scripts/pack_iya_pep.sh iya-pep.commit /nupkg
+  dotnet build -p:IyaPep=true
+  ```
+
+  `nuget.config` lets `IyaSec.IyaPep` come only from `/nupkg`, never from nuget.org.
+- **The images and the release build with it.** The test image runs the suite twice: with the PEP, where none of its tests is skipped, and then without it, where a `pep` section must be refused. The demo image (the demo and `saml2-sp`) is built with the PEP. `publish.yml` packs `IyaSec.IyaPep` the same way and packs this library with `-p:IyaPep=true`. The package carries `IyaSec.IyaPep.dll` in its own `lib` folder rather than depending on a package nuget.org does not serve.
+
+The SDK stays `mcr.microsoft.com/dotnet/sdk:10.0`. Do not run the .NET SDK on the host. The unit suite is `docker build --target test .`.
+
+In a build with the PEP, a `pep` section is ignored only when it is absent. A section that names no `mode` is `local`.
 
 ## Configure
 

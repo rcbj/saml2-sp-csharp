@@ -110,7 +110,7 @@ public static class ConfigFile
                 IdpCa = idpCa,
                 IdpEntityId = config.TryGetValue("idpEntityId", out var id) && id is string idText ? idText : "",
                 NameIdFormat = config.TryGetValue("nameIdFormat", out var format) && format is string formatText ? formatText : "",
-                Pep = EmbeddedPep.Section(config, basePath, idpCa),
+                Pep = PepSection(config, basePath, idpCa),
                 SsfClientCertificate = ssfClient?.Cert ?? "",
                 SsfClientKey = ssfClient?.Key ?? "",
             };
@@ -196,6 +196,32 @@ public static class ConfigFile
             value = value[5..];
         }
         return value;
+    }
+
+    /// <summary>
+    /// The refusal of a <c>pep</c> section by a build without the embedded PEP
+    /// (the Rust crate's <c>pep</c> feature is <c>-p:IyaPep=true</c> here).
+    /// </summary>
+    public const string PepNotBuilt = "pep is configured, and this build has no embedded PEP (build IyaSec.Saml2Sp with -p:IyaPep=true; see docs/remote-pep.md)";
+
+    /// <summary>Whether this build carries the embedded PEP (<c>-p:IyaPep=true</c>).</summary>
+#if IYA_PEP
+    public const bool PepBuilt = true;
+#else
+    public const bool PepBuilt = false;
+#endif
+
+    static Dictionary<string, object?>? PepSection(IReadOnlyDictionary<string, object?> config, string basePath, string idpCa)
+    {
+#if IYA_PEP
+        return EmbeddedPep.Section(config, basePath, idpCa);
+#else
+        // Refused rather than ignored, as the Rust crate without its `pep`
+        // feature: an application that asked for a PEP never runs without one.
+        if (config.TryGetValue("pep", out var section) && section != null)
+            throw new SamlException("config", PepNotBuilt);
+        return null;
+#endif
     }
 
     static string Material(string value, string baseDir, string what)

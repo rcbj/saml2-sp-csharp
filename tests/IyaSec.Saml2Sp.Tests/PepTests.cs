@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Iya CyberSecurity Solutions, LLC
 // SPDX-License-Identifier: MIT
 
+// The embedded PEP's tests: built with -p:IyaPep=true (Directory.Build.props).
+#if IYA_PEP
+
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -910,3 +913,4 @@ public class PepTests
             value.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
     }
 }
+#endif

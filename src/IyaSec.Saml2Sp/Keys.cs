@@ -41,9 +41,59 @@ public sealed class KeyPair : IDisposable
     }
 }
 
+/// <summary>
+/// What a generated certificate names: its common name, an organization (empty:
+/// none) and URIs for its subjectAltName (a service provider's entityID), so the
+/// certificate says whose it is wherever it is listed.
+/// </summary>
+public sealed class CertificateSubject
+{
+    public string CommonName { get; }
+    public string Organization { get; }
+    public IReadOnlyList<string> Uris { get; }
+
+    public CertificateSubject(string commonName, string? organization, IReadOnlyList<string>? uris)
+    {
+        CommonName = commonName;
+        Organization = organization ?? "";
+        Uris = uris ?? new List<string>();
+    }
+
+    /// <summary>The subject as a distinguished name: <c>CN=..., O=...</c>.</summary>
+    public string Name() => Organization.Length > 0 ? "CN=" + CommonName + ", O=" + Organization : "CN=" + CommonName;
+}
+
 public static class Keys
 {
-    public static KeyPair CreateSelfSignedKeyPair(string commonName, int days = 0, int bits = 0)
+    /// <summary>The organization <see cref="ServiceProviderSubject"/> names.</summary>
+    public const string ServiceProviderOrganization = "saml2-sp";
+
+    /// <summary>The common name <see cref="ServiceProviderSubject"/> falls back to.</summary>
+    public const string DefaultServiceProviderName = "saml2-sp service provider";
+
+    /// <summary>
+    /// The subject <c>saml2-sp generate-keys</c> gives a service provider's key
+    /// pair: <c>CN=&lt;commonName&gt;, O=saml2-sp</c>, and the entityID as a
+    /// subjectAltName URI when it is a URI. Never a bare host name.
+    /// </summary>
+    public static CertificateSubject ServiceProviderSubject(string? commonName, string? entityId)
+    {
+        var cn = string.IsNullOrWhiteSpace(commonName) ? DefaultServiceProviderName : commonName.Trim();
+        var entity = entityId ?? "";
+        var uris = new List<string>();
+        if (entity.Contains(':') && !entity.Any(char.IsWhiteSpace)) uris.Add(entity);
+        return new CertificateSubject(cn, ServiceProviderOrganization, uris);
+    }
+
+    /// <summary>An RSA key and a self-signed certificate named <c>CN=&lt;commonName&gt;</c> only.</summary>
+    public static KeyPair CreateSelfSignedKeyPair(string commonName, int days = 0, int bits = 0) =>
+        CreateSelfSignedKeyPair(new CertificateSubject(commonName, "", new List<string>()), days, bits);
+
+    /// <summary>
+    /// <see cref="CreateSelfSignedKeyPair(string, int, int)"/> with a whole
+    /// subject: the common name, an organization, and subjectAltName URIs.
+    /// </summary>
+    public static KeyPair CreateSelfSignedKeyPair(CertificateSubject subject, int days = 0, int bits = 0)
     {
         if (days <= 0) days = 1095;
         if (bits == 0) bits = 3072;
@@ -53,7 +103,23 @@ public static class Keys
         RandomNumberGenerator.Fill(serial);
         serial[0] &= 0x7F;
         if (serial.All(b => b == 0)) serial[15] = 1;
-        var request = new CertificateRequest("CN=" + commonName, key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        // The builder encodes its names in reverse of the order they are added: the
+        // organization first, so the DER (and openssl) reads CN=..., O=..., as Rust's.
+        var name = new X500DistinguishedNameBuilder();
+        if (subject.Organization.Length > 0) name.AddOrganizationName(subject.Organization);
+        name.AddCommonName(subject.CommonName);
+        var request = new CertificateRequest(name.Build(), key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        if (subject.Uris.Count > 0)
+        {
+            var san = new SubjectAlternativeNameBuilder();
+            foreach (var uri in subject.Uris)
+            {
+                if (!Uri.TryCreate(uri, UriKind.Absolute, out var parsed))
+                    throw new SamlException("config", uri + " cannot be a subjectAltName URI");
+                san.AddUri(parsed);
+            }
+            request.CertificateExtensions.Add(san.Build());
+        }
         request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, false));
         var oids = new OidCollection { new Oid("1.3.6.1.5.5.7.3.1"), new Oid("1.3.6.1.5.5.7.3.2") };
         request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(oids, false));

@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Iya CyberSecurity Solutions, LLC
 // SPDX-License-Identifier: MIT
 
+// The live AuthZEN phase drives the embedded PEP: built with -p:IyaPep=true.
+#if IYA_PEP
+
 using IyaSec.IyaPep;
 
 namespace IyaSec.Saml;
@@ -299,3 +302,4 @@ public static class AuthzenLive
     static string Text(Dictionary<string, object?> map, string key) =>
         map.TryGetValue(key, out var value) && value is string text ? text : "";
 }
+#endif

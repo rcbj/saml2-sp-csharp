@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Iya CyberSecurity Solutions, LLC
 // SPDX-License-Identifier: MIT
 
+#if IYA_PEP
 using IyaSec.IyaPep;
+#endif
 
 namespace IyaSec.Saml;
 
@@ -67,12 +69,16 @@ public sealed class SignalsReceiver
     readonly Dictionary<string, List<Func<SignalEvent, Exception?>>> _handlers = new();
 
     const int MaxSubjectCalls = 1000;
+#if IYA_PEP
     Pep? _pep;
+#endif
     bool _addSubjects = true;
     readonly List<(bool Add, string Kind, string Value)> _subjectCalls = new();
     readonly object _subjectLock = new();
     string? _subjectError;
+#if IYA_PEP
     string? _pepStream;
+#endif
 
     readonly object _sched = new();
     bool _running;
@@ -123,11 +129,13 @@ public sealed class SignalsReceiver
         throw new SamlException("config", "ssf.addSubjects must be true or false");
     }
 
+#if IYA_PEP
     public SignalsReceiver UsePep(Pep pep)
     {
         _pep = pep;
         return this;
     }
+#endif
 
     public SignalsReceiver AddSubjects(bool addSubjects)
     {
@@ -199,7 +207,7 @@ public sealed class SignalsReceiver
             _timer = null;
         }
         _idle.Wait();
-        if (_pep != null) SetPepStream("down");
+        ReportPepStream(false);
     }
 
     public bool PollOnce()
@@ -589,6 +597,7 @@ public sealed class SignalsReceiver
         return found;
     }
 
+#if IYA_PEP
     void ArmPep()
     {
         if (_pep == null) return;
@@ -666,6 +675,25 @@ public sealed class SignalsReceiver
         if (application.Length == 0) return;
         lock (_subjectLock) _subjectCalls.Insert(0, (true, "opaque", application));
     }
+#else
+    // Without the embedded PEP (-p:IyaPep=true) there is no PEP to arm or to
+    // tell about the stream, and the application is not a subject of it.
+    void ArmPep()
+    {
+    }
+
+    void ReportStreamAtStart()
+    {
+    }
+
+    void ReportPepStream(bool ok)
+    {
+    }
+
+    internal void QueueApplicationSubject()
+    {
+    }
+#endif
 
     void Forget(string localId)
     {
@@ -761,6 +789,7 @@ public sealed class SignalsReceiver
         return found;
     }
 
+#if IYA_PEP
     static bool? PolicyListed(Dictionary<string, object?> stream, string key)
     {
         if (!stream.TryGetValue(key, out var value) || value is not List<object?> list) return null;
@@ -769,6 +798,7 @@ public sealed class SignalsReceiver
             if (item is string text && text == wanted) return true;
         return false;
     }
+#endif
 
     static List<string>? StringList(Dictionary<string, object?> obj, string key)
     {
