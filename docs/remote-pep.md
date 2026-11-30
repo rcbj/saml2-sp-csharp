@@ -93,6 +93,7 @@ Add a `pep` section to `saml.json`. The PEP is off unless it is present.
 | `fallbackPollMs` | 300000 | `local` with one, in case an event is lost. |
 | `heartbeatIntervalMs` | 30000 | How often the PEP reports to iya-sts. |
 | `permitCacheMs` | 0 (off) | `central` only: reuse a Permit for this long, at most 60000. A policy-change event clears it, and so does a failed evaluation or a failed heartbeat. |
+| `permitCacheMaxEntries` | 10000 | `central` only: the most Permits the cache holds, from 1 to 1000000. Over the cap the least recently used is evicted; expired Permits are dropped when read and swept. |
 | `supportedObligations` | `[]` | The obligation types your application discharges. |
 | `decisionRecords` | `true` | `local`: send each decision to iya-sts's audit log. |
 | `tlsCa` | `idpCa` (the PEM) | PEM trust anchors for iya-sts's TLS. |

@@ -189,23 +189,26 @@ public class ConcurrencyTests
         Assert.Equal(0, lost);
     }
 
-    static int CachedClients() =>
-        ((System.Collections.ICollection)typeof(HttpSend).GetField("Clients", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.GetValue(null)!).Count;
-
     [Fact]
     public void Concurrency_the_back_channel_reuses_one_client_and_answers_async()
     {
-        using var server = new LoopServer(ctx => LoopServer.Write(ctx, 200, "ok", "text/plain"));
+        var peers = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
+        using var server = new LoopServer(ctx =>
+        {
+            peers.AddOrUpdate(ctx.Request.RemoteEndPoint.ToString(), 1, (_, n) => n + 1);
+            LoopServer.Write(ctx, 200, "ok", "text/plain");
+        });
         var url = server.Origin + "/x";
-        var before = CachedClients();
+        // One shared client keeps its connection: twenty calls in a row arrive
+        // on one connection (a client per call opens twenty).
+        for (var i = 0; i < 20; i++) Assert.Equal(200, HttpSend.Send(url, "GET", new Dictionary<string, string>(), "", null, "metadata").Status);
+        Assert.Single(peers);
         Together(Users, _ =>
         {
             for (var i = 0; i < 5; i++) Assert.Equal(200, HttpSend.Send(url, "GET", new Dictionary<string, string>(), "", null, "metadata").Status);
         });
         var answers = Task.WhenAll(Enumerable.Range(0, Users).Select(_ => HttpSend.SendAsync(url, "GET", new Dictionary<string, string>(), "", null, "metadata"))).GetAwaiter().GetResult();
         Assert.All(answers, a => Assert.Equal("ok", a.Body));
-        Assert.True(CachedClients() <= Math.Max(before, 1) + 1, "a client per call: " + CachedClients());
-        Assert.True(CachedClients() <= HttpSend.MaxCachedClients);
     }
 
     [Fact]
@@ -316,13 +319,10 @@ public class ConcurrencyTests
             stub.DiscoveryGate = null;
             Assert.True(start.Wait(TimeSpan.FromSeconds(20)));
             Thread.Sleep(50);
-            Assert.False(Running(receiver), "a Stop during Start was lost in round " + round);
+            Assert.False(receiver.Running, "a Stop during Start was lost in round " + round);
             receiver.Stop();
         }
     }
-
-    static bool Running(SignalsReceiver receiver) =>
-        (bool)typeof(SignalsReceiver).GetField("_running", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(receiver)!;
 
     [Fact]
     public void Concurrency_concurrent_starts_create_one_stream_and_stop_ends_polling()
@@ -344,7 +344,7 @@ public class ConcurrencyTests
                 }
             });
             receiver.Stop();
-            Assert.False(Running(receiver));
+            Assert.False(receiver.Running);
         }
         Assert.Equal(1, stub.Created);
     }
