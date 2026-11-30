@@ -37,15 +37,15 @@ public sealed class ServiceProvider
 #if IYA_PEP
     public Pep? Pep { get; private set; }
 #endif
-    readonly MemoryReplayCache _replay;
+    readonly IReplayCache _replay;
 
-    ServiceProvider(Config config, MemoryReplayCache replay)
+    ServiceProvider(Config config, IReplayCache replay)
     {
         Config = config;
         _replay = replay;
     }
 
-    public static ServiceProvider Create(IReadOnlyDictionary<string, object?> config, string? baseDir, MemoryReplayCache? replay)
+    public static ServiceProvider Create(IReadOnlyDictionary<string, object?> config, string? baseDir, IReplayCache? replay)
     {
         var resolved = ConfigFile.Resolve(config, baseDir);
         var sp = new ServiceProvider(resolved, replay ?? new MemoryReplayCache());
@@ -54,7 +54,7 @@ public sealed class ServiceProvider
         return sp;
     }
 
-    public static ServiceProvider FromFile(string path, IReadOnlyDictionary<string, object?>? overrides, MemoryReplayCache? replay)
+    public static ServiceProvider FromFile(string path, IReadOnlyDictionary<string, object?>? overrides, IReplayCache? replay)
     {
         var resolved = ConfigFile.Read(path, overrides);
         var sp = new ServiceProvider(resolved, replay ?? new MemoryReplayCache());
@@ -99,14 +99,19 @@ public sealed class ServiceProvider
     public static string PostFormHtml(string action, IReadOnlyDictionary<string, string> fields, string? nonce = null, string? title = null, IReadOnlyList<string>? order = null) =>
         Bindings.PostFormHtml(action, fields, nonce, title, order);
 
+    /// <summary>
+    /// Reads the identity provider's metadata again. Safe while other threads
+    /// sign people in: the new metadata replaces the old in one reference
+    /// write, and a sign-in uses the metadata it read when it began.
+    /// </summary>
     public IdpMetadata RefreshMetadata()
     {
         var source = Config.IdpMetadata;
         string xml;
         if (source.StartsWith('<')) xml = source;
-        else if (source.StartsWith("http://", StringComparison.Ordinal) || source.StartsWith("https://", StringComparison.Ordinal))
+        else if (IsUrl(source))
         {
-            var answer = HttpSend.Send(source, "GET", new Dictionary<string, string> { ["accept"] = "application/samlmetadata+xml, application/xml, text/xml" }, "", Tls(), "metadata");
+            var answer = HttpSend.Send(source, "GET", MetadataHeaders(), "", Tls(), "metadata");
             if (answer.Status != 200)
                 throw new SamlException("metadata", source + " answered HTTP " + answer.Status);
             xml = answer.Body;
@@ -125,6 +130,22 @@ public sealed class ServiceProvider
         Idp = SamlMetadata.Read(xml, Config.IdpEntityId);
         return Idp;
     }
+
+    /// <summary><see cref="RefreshMetadata"/> with a metadata URL fetched without blocking a thread.</summary>
+    public async Task<IdpMetadata> RefreshMetadataAsync(CancellationToken cancel = default)
+    {
+        var source = Config.IdpMetadata;
+        if (!IsUrl(source)) return RefreshMetadata();
+        var answer = await HttpSend.SendAsync(source, "GET", MetadataHeaders(), "", Tls(), "metadata", cancel).ConfigureAwait(false);
+        if (answer.Status != 200)
+            throw new SamlException("metadata", source + " answered HTTP " + answer.Status);
+        Idp = SamlMetadata.Read(answer.Body, Config.IdpEntityId);
+        return Idp;
+    }
+
+    static bool IsUrl(string source) => source.StartsWith("http://", StringComparison.Ordinal) || source.StartsWith("https://", StringComparison.Ordinal);
+
+    static Dictionary<string, string> MetadataHeaders() => new() { ["accept"] = "application/samlmetadata+xml, application/xml, text/xml" };
 
     public string Metadata() => SamlMetadata.MetadataDocument(Config);
 
@@ -180,7 +201,19 @@ public sealed class ServiceProvider
         return new LoginRequest { Id = elementId, Binding = binding, ResponseBinding = response, Url = destination, Fields = fields, Html = html, Xml = signed };
     }
 
-    public SamlLogin Acs(string method, string rawUrl, object? body, IReadOnlyList<string>? requestIds)
+    public SamlLogin Acs(string method, string rawUrl, object? body, IReadOnlyList<string>? requestIds) =>
+        AcsCore(method, rawUrl, body, requestIds, null, default).GetAwaiter().GetResult();
+
+    /// <summary>
+    /// <see cref="Acs"/> without blocking a thread on the network: the
+    /// artifact binding's SOAP exchange is awaited. The POST and redirect
+    /// bindings need no network and complete at once.
+    /// </summary>
+    public Task<SamlLogin> AcsAsync(string method, string rawUrl, object? body, IReadOnlyList<string>? requestIds, CancellationToken cancel = default) =>
+        AcsCore(method, rawUrl, body, requestIds, true, cancel);
+
+    // async: null runs the artifact exchange synchronously (Acs), true awaits it (AcsAsync).
+    async Task<SamlLogin> AcsCore(string method, string rawUrl, object? body, IReadOnlyList<string>? requestIds, bool? async, CancellationToken cancel)
     {
         var idp = RequireIdp();
         var verb = method.ToUpperInvariant();
@@ -211,7 +244,9 @@ public sealed class ServiceProvider
         var art = First(form.TryGetValue("SAMLart", out var formArt) ? formArt : "", query.TryGetValue("SAMLart", out var queryArt) ? queryArt : "");
         if (art.Length > 0)
         {
-            var resolved = Artifact.Resolve(art, Config.EntityId, idp.EntityId, idp.ArtifactResolutionServices, idp.FirstArs, idp.Certs, Config.PrivateKey, Config.Certificate, Tls());
+            var resolved = async == true
+                ? await Artifact.ResolveAsync(art, Config.EntityId, idp.EntityId, idp.ArtifactResolutionServices, idp.FirstArs, idp.Certs, Config.PrivateKey, Config.Certificate, Tls(), cancel).ConfigureAwait(false)
+                : Artifact.Resolve(art, Config.EntityId, idp.EntityId, idp.ArtifactResolutionServices, idp.FirstArs, idp.Certs, Config.PrivateKey, Config.Certificate, Tls());
             string? relay = null;
             if (form.TryGetValue("SAMLart", out var posted) && posted.Length > 0)
             {

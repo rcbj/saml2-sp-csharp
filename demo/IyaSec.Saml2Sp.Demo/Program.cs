@@ -29,8 +29,9 @@ var spReady = false;
 var spGate = new object();
 var sessions = new Dictionary<string, Held>();
 var sessionsGate = new object();
-// What GET /live-status reports: the accepted Shared Signals events (type and jti).
-var events = new List<(string Type, string Jti)>();
+// What GET /live-status reports: the accepted Shared Signals events (type and
+// jti), the newest DemoEvents.MaxLiveEvents of them.
+var events = new Queue<(string Type, string Jti)>();
 
 try
 {
@@ -59,6 +60,11 @@ Console.WriteLine("saml2-sp demo on port " + port + ", configuration " + configP
 var stopped = new ManualResetEventSlim(false);
 using var term = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; Stop(); });
 using var intr = PosixSignalRegistration.Create(PosixSignal.SIGINT, ctx => { ctx.Cancel = true; Stop(); });
+// The service provider (and its Shared Signals receiver) is built once,
+// before the first request; a failure is kept and shown on the pages.
+try { Provider(); } catch (Exception ex) { Console.WriteLine("saml2-sp demo: the service provider could not be built: " + ex.Message); }
+// Each request is handled on the thread pool, so several users are served at
+// once; the shared state (sessions, events, the provider) is under its locks.
 var serve = Task.Run(() =>
 {
     while (listener.IsListening)
@@ -66,8 +72,11 @@ var serve = Task.Run(() =>
         HttpListenerContext ctx;
         try { ctx = listener.GetContext(); }
         catch { break; }
-        try { Route(ctx); }
-        catch { try { ctx.Response.Abort(); } catch { } }
+        ThreadPool.UnsafeQueueUserWorkItem(_ =>
+        {
+            try { Route(ctx); }
+            catch { try { ctx.Response.Abort(); } catch { } }
+        }, null);
     }
 });
 stopped.Wait();
@@ -291,25 +300,23 @@ void StartReceiver(ServiceProvider sp)
     });
 }
 
-// Records an accepted Shared Signals event for GET /live-status. iya-sts main may set
-// the assertion's SessionIndex to the assertion id, while the CAEP session-revoked
-// subject names the sign-on session, so the index finds nobody and OnEndSessions is
-// not asked to end this login. Then this demo ends its one local session and
-// untracks it. That is demo code: the library matches as the specification says.
+// Records an accepted Shared Signals event for GET /live-status; every signed-in
+// user sees the list. iya-sts main may set the assertion's SessionIndex to the
+// assertion id, while the CAEP session-revoked subject names the sign-on session,
+// so the index finds nobody and OnEndSessions is not asked to end this login.
+// Then this demo ends the sessions of the PERSON (or email) the event names, and
+// nobody else's. That is demo code: the library matches as the specification says.
 Exception? Remember(SignalEvent evt)
 {
-    var ended = new List<string>();
+    var current = receiver;
+    var ended = DemoEvents.UnmatchedRevocation(evt, current?.SessionIndex);
     lock (sessionsGate)
     {
-        events.Add((evt.Type, evt.Jti));
-        if (evt.Type == Events.Event["session_revoked"] && evt.Sessions.Count == 0)
-        {
-            ended.AddRange(sessions.Keys);
-            sessions.Clear();
-        }
+        DemoEvents.Record(events, evt);
+        foreach (var id in ended) sessions.Remove(id);
     }
-    foreach (var id in ended) receiver?.Untrack(id);
-    if (ended.Count > 0) Console.WriteLine("ssf: session-revoked matched no session; ended the demo's " + ended.Count + " local session(s)");
+    foreach (var id in ended) current?.Untrack(id);
+    if (ended.Count > 0) Console.WriteLine("ssf: session-revoked matched no provider session; ended " + ended.Count + " local session(s) of the person it names");
     return null;
 }
 
@@ -795,4 +802,35 @@ sealed class Held
 {
     public SamlLogin Login { get; init; } = null!;
     public DateTimeOffset Expires { get; init; }
+}
+
+/// <summary>The demo's Shared Signals bookkeeping, kept apart so the tests can call it.</summary>
+public static class DemoEvents
+{
+    /// <summary>How many accepted events /live-status keeps; older ones are dropped.</summary>
+    public const int MaxLiveEvents = 200;
+
+    /// <summary>Remembers one event, dropping the oldest past the cap. The caller holds the events' lock.</summary>
+    public static void Record(Queue<(string Type, string Jti)> events, SignalEvent evt)
+    {
+        events.Enqueue((evt.Type, evt.Jti));
+        while (events.Count > MaxLiveEvents) events.Dequeue();
+    }
+
+    /// <summary>
+    /// The local sessions a session-revoked that matched no provider session
+    /// is about: those of the person, or else the email, its subject names.
+    /// An event that names neither, or names someone not signed in here, ends
+    /// nothing.
+    /// </summary>
+    public static List<string> UnmatchedRevocation(SignalEvent evt, MemorySessionIndex? index)
+    {
+        var found = new List<string>();
+        if (index == null || evt.Type != Events.Event["session_revoked"] || evt.Sessions.Count > 0) return found;
+        if (evt.Subject.TryGetValue("person", out var person) && person.Length > 0) found.AddRange(index.ByPerson(person));
+        if (evt.Subject.TryGetValue("email", out var email) && email.Length > 0)
+            foreach (var id in index.ByEmail(email))
+                if (!found.Contains(id)) found.Add(id);
+        return found;
+    }
 }
