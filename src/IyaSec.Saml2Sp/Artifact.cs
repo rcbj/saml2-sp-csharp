@@ -34,6 +34,28 @@ static class Artifact
 
     internal static (string Xml, XmlElement Response) Resolve(string artifact, string entityId, string idpEntityId, IReadOnlyDictionary<int, string> services, string firstArs, IReadOnlyList<X509Certificate2> certs, RSA key, X509Certificate2 certificate, TlsOptions? tls)
     {
+        var (location, envelope, elementId) = Prepare(artifact, entityId, idpEntityId, services, firstArs, key, certificate);
+        var answer = HttpSend.Send(location, "POST", SoapHeaders(), envelope, tls, "artifact");
+        return Read(answer, elementId, idpEntityId, certs);
+    }
+
+    /// <summary><see cref="Resolve"/> with the SOAP exchange awaited.</summary>
+    internal static async Task<(string Xml, XmlElement Response)> ResolveAsync(string artifact, string entityId, string idpEntityId, IReadOnlyDictionary<int, string> services, string firstArs, IReadOnlyList<X509Certificate2> certs, RSA key, X509Certificate2 certificate, TlsOptions? tls, CancellationToken cancel)
+    {
+        var (location, envelope, elementId) = Prepare(artifact, entityId, idpEntityId, services, firstArs, key, certificate);
+        var answer = await HttpSend.SendAsync(location, "POST", SoapHeaders(), envelope, tls, "artifact", cancel).ConfigureAwait(false);
+        return Read(answer, elementId, idpEntityId, certs);
+    }
+
+    static Dictionary<string, string> SoapHeaders() => new()
+    {
+        ["content-type"] = "text/xml; charset=utf-8",
+        ["soapaction"] = "\"http://www.oasis-open.org/committees/security\"",
+        ["accept"] = "text/xml",
+    };
+
+    static (string Location, string Envelope, string ElementId) Prepare(string artifact, string entityId, string idpEntityId, IReadOnlyDictionary<int, string> services, string firstArs, RSA key, X509Certificate2 certificate)
+    {
         var parsed = Parse(artifact);
         var sum = SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(idpEntityId));
         if (!parsed.SourceId.AsSpan().SequenceEqual(sum))
@@ -46,12 +68,11 @@ static class Artifact
         var unsigned = "<samlp:ArtifactResolve xmlns:samlp=\"" + XmlUtil.NsSamlp + "\" xmlns:saml=\"" + XmlUtil.NsSaml + "\" ID=\"" + elementId + "\" Version=\"2.0\" IssueInstant=\"" + Ids.Iso(default) + "\" Destination=\"" + XmlUtil.Escape(location) + "\"><saml:Issuer>" + XmlUtil.Escape(entityId) + "</saml:Issuer><samlp:Artifact>" + XmlUtil.Escape(artifact) + "</samlp:Artifact></samlp:ArtifactResolve>";
         var signed = Canon.SignEnveloped(unsigned, elementId, key, certificate);
         var envelope = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><soap:Envelope xmlns:soap=\"" + XmlUtil.NsSoap + "\"><soap:Body>" + signed + "</soap:Body></soap:Envelope>";
-        var answer = HttpSend.Send(location, "POST", new Dictionary<string, string>
-        {
-            ["content-type"] = "text/xml; charset=utf-8",
-            ["soapaction"] = "\"http://www.oasis-open.org/committees/security\"",
-            ["accept"] = "text/xml",
-        }, envelope, tls, "artifact");
+        return (location, envelope, elementId);
+    }
+
+    static (string Xml, XmlElement Response) Read(HttpSend.Answer answer, string elementId, string idpEntityId, IReadOnlyList<X509Certificate2> certs)
+    {
         if (answer.Status != 200)
             throw new SamlException("artifact", "the artifact resolution service answered HTTP " + answer.Status);
         var root = XmlUtil.Parse(answer.Body, "the ArtifactResponse");

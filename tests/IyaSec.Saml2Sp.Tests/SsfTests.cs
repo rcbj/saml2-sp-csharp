@@ -213,7 +213,7 @@ public class SsfTests
     static string Text(Dictionary<string, object?> obj, string key) =>
         obj.TryGetValue(key, out var value) && value is string text ? text : "";
 
-    static SamlLogin LoginOf(string person, string session) => new()
+    internal static SamlLogin LoginOf(string person, string session) => new()
     {
         NameId = person,
         SessionIndex = session,
@@ -224,7 +224,7 @@ public class SsfTests
         },
     };
 
-    sealed class QuietLog : ISignalLogger
+    internal sealed class QuietLog : ISignalLogger
     {
         public void Info(string message) { }
         public void Warn(string message) { }
@@ -252,6 +252,9 @@ sealed class TxStub : IDisposable
     public string Url { get; }
     public TaskCompletionSource<bool>? Hold { get; set; }
     public TaskCompletionSource<bool>? Entered { get; set; }
+    // When set, discovery waits for it: a test holds a Start inside discovery.
+    public ManualResetEventSlim? DiscoveryGate { get; set; }
+    public ManualResetEventSlim DiscoveryEntered { get; } = new(false);
     int _enteredOnce;
     readonly LoopServer _server;
     readonly Dictionary<string, object?> _jwk;
@@ -291,6 +294,8 @@ sealed class TxStub : IDisposable
         var path = ctx.Request.Url?.AbsolutePath ?? "/";
         if (path == "/.well-known/ssf-configuration")
         {
+            DiscoveryEntered.Set();
+            DiscoveryGate?.Wait(TimeSpan.FromSeconds(20));
             Write(ctx, 200, new Dictionary<string, object?>
             {
                 ["issuer"] = Url,

@@ -15,6 +15,8 @@ public sealed class TlsOptions
     public string Key { get; init; } = "";
 }
 
+// Every back-channel request. Safe from any thread: the clients are shared
+// and reused (see ClientFor). Send blocks the calling thread; SendAsync does not.
 static class HttpSend
 {
     const int MaxBytes = 2 * 1024 * 1024;
@@ -45,40 +47,8 @@ static class HttpSend
         // before any DNS lookup or connection unless the host is loopback.
         var plain = rawUrl.StartsWith("http://", StringComparison.Ordinal);
         if (plain) RefusePlainHttpOffLoopback(rawUrl, code);
-        using var handler = new HttpClientHandler { SslProtocols = System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13 };
-        // Redirects to plain http are never followed. .NET never follows an
-        // https URL to plain http (its 3xx is the answer), and a plain (so
-        // loopback) URL is not followed at all, so a redirect cannot carry the
-        // request off this machine in the clear. None of these protocols needs
-        // a redirect from a loopback http endpoint.
-        if (plain) handler.AllowAutoRedirect = false;
-        if (rawUrl.StartsWith("https://", StringComparison.Ordinal) && tls != null && tls.Ca.Length > 0)
-        {
-            X509Certificate2Collection ca;
-            try { ca = TrustStore(tls.Ca); }
-            catch { throw new SamlException(code, rawUrl + ": the CA certificate cannot be read"); }
-            var host = HostOf(rawUrl);
-            handler.ServerCertificateCustomValidationCallback = (_, cert, _, errors) => Accept(cert, errors, ca, host);
-        }
-        if (tls != null && tls.Cert.Length > 0 && tls.Key.Length > 0)
-        {
-            try
-            {
-                using var leaf = X509Certificate2.CreateFromPem(tls.Cert, tls.Key);
-                handler.ClientCertificates.Add(X509CertificateLoader.LoadPkcs12(leaf.Export(X509ContentType.Pfx), null));
-            }
-            catch (Exception ex)
-            {
-                throw new SamlException(code, rawUrl + ": " + ex.Message, ex);
-            }
-        }
-        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
-        using var request = new HttpRequestMessage(new HttpMethod(method), rawUrl);
-        foreach (var pair in headers) request.Headers.TryAddWithoutValidation(pair.Key, pair.Value);
-        if (method is not "GET" and not "HEAD")
-            request.Content = new StringContent(body, System.Text.Encoding.UTF8);
-        if (request.Content != null && headers.TryGetValue("content-type", out var contentType))
-            request.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(contentType);
+        var client = ClientFor(rawUrl, plain, tls, code);
+        using var request = Request(rawUrl, method, headers, body);
         HttpResponseMessage response;
         try
         {
@@ -86,20 +56,160 @@ static class HttpSend
         }
         catch (Exception ex)
         {
-            var message = ex.ToString().ToLowerInvariant();
-            if (message.Contains("timeout") || message.Contains("timed out"))
-                throw new SamlException(code, rawUrl + " did not answer within 15 s", ex);
-            throw new SamlException(code, rawUrl + ": " + ex.Message, ex);
+            throw Failure(ex, rawUrl, code);
         }
         using (response)
         {
-            var payload = response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
-            if (payload.Length > MaxBytes)
-                throw new SamlException(code, rawUrl + " answered more than " + MaxBytes + " bytes");
-            var type = response.Content.Headers.ContentType?.ToString() ?? "";
-            return new Answer { Status = (int)response.StatusCode, ContentType = type, Body = System.Text.Encoding.UTF8.GetString(payload) };
+            using var stream = response.Content.ReadAsStream();
+            return Read(response, stream, rawUrl, code);
         }
     }
+
+    /// <summary>
+    /// <see cref="Send"/> without blocking a thread: the same checks, the same
+    /// shared clients, and the request and body awaited.
+    /// </summary>
+    internal static async Task<Answer> SendAsync(string rawUrl, string method, IReadOnlyDictionary<string, string> headers, string body, TlsOptions? tls, string code, CancellationToken cancel = default)
+    {
+        foreach (var c in rawUrl)
+            if (char.IsWhiteSpace(c) || char.IsControl(c))
+                throw new SamlException(code, "a URL containing whitespace or a control character is refused");
+        if (!(rawUrl.StartsWith("https://", StringComparison.Ordinal) || rawUrl.StartsWith("http://", StringComparison.Ordinal)))
+            throw new SamlException(code, rawUrl + " is not an http(s) URL");
+        var plain = rawUrl.StartsWith("http://", StringComparison.Ordinal);
+        if (plain) RefusePlainHttpOffLoopback(rawUrl, code);
+        var client = ClientFor(rawUrl, plain, tls, code);
+        using var request = Request(rawUrl, method, headers, body);
+        HttpResponseMessage response;
+        try
+        {
+            response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            throw Failure(ex, rawUrl, code);
+        }
+        using (response)
+        {
+            await using var stream = await response.Content.ReadAsStreamAsync(cancel).ConfigureAwait(false);
+            using var memory = new MemoryStream();
+            var buffer = new byte[8192];
+            while (true)
+            {
+                var n = await stream.ReadAsync(buffer, cancel).ConfigureAwait(false);
+                if (n <= 0) break;
+                if (memory.Length + n > MaxBytes)
+                    throw new SamlException(code, rawUrl + " answered more than " + MaxBytes + " bytes");
+                memory.Write(buffer, 0, n);
+            }
+            return AnswerOf(response, memory.ToArray());
+        }
+    }
+
+    static Answer Read(HttpResponseMessage response, Stream stream, string rawUrl, string code)
+    {
+        using var memory = new MemoryStream();
+        var buffer = new byte[8192];
+        while (true)
+        {
+            var n = stream.Read(buffer, 0, buffer.Length);
+            if (n <= 0) break;
+            if (memory.Length + n > MaxBytes)
+                throw new SamlException(code, rawUrl + " answered more than " + MaxBytes + " bytes");
+            memory.Write(buffer, 0, n);
+        }
+        return AnswerOf(response, memory.ToArray());
+    }
+
+    static Answer AnswerOf(HttpResponseMessage response, byte[] payload)
+    {
+        var type = response.Content.Headers.ContentType?.ToString() ?? "";
+        return new Answer { Status = (int)response.StatusCode, ContentType = type, Body = System.Text.Encoding.UTF8.GetString(payload) };
+    }
+
+    static SamlException Failure(Exception ex, string rawUrl, string code)
+    {
+        var message = ex.ToString().ToLowerInvariant();
+        if (message.Contains("timeout") || message.Contains("timed out"))
+            return new SamlException(code, rawUrl + " did not answer within 15 s", ex);
+        return new SamlException(code, rawUrl + ": " + ex.Message, ex);
+    }
+
+    static HttpRequestMessage Request(string rawUrl, string method, IReadOnlyDictionary<string, string> headers, string body)
+    {
+        var request = new HttpRequestMessage(new HttpMethod(method), rawUrl);
+        foreach (var pair in headers) request.Headers.TryAddWithoutValidation(pair.Key, pair.Value);
+        if (method is not "GET" and not "HEAD")
+            request.Content = new StringContent(body, System.Text.Encoding.UTF8);
+        if (request.Content != null && headers.TryGetValue("content-type", out var contentType))
+            request.Content.Headers.ContentType = System.Net.Http.Headers.MediaTypeHeaderValue.Parse(contentType);
+        return request;
+    }
+
+    // The clients, shared by every thread and reused for every call. A client
+    // is fixed by what its handler checks: plain or https, the trust anchors,
+    // the host the name check expects, and the client certificate. The key is
+    // a digest of those, so no key material is kept as a dictionary key. The
+    // cache is bounded: past the cap it is emptied (a client in use is not
+    // disposed, and is collected once its requests end). Pooled connections
+    // are recycled every two minutes, so a DNS change is seen.
+    internal const int MaxCachedClients = 64;
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, HttpClient> Clients = new(StringComparer.Ordinal);
+
+    static HttpClient ClientFor(string rawUrl, bool plain, TlsOptions? tls, string code)
+    {
+        var anchored = !plain && tls != null && tls.Ca.Length > 0;
+        var host = anchored ? HostOf(rawUrl) : "";
+        var identity = tls != null && tls.Cert.Length > 0 && tls.Key.Length > 0;
+        var material = (plain ? "p" : "s") + "\n" + host + "\n" + (anchored ? tls!.Ca : "") + "\n" + (identity ? tls!.Cert + "\n" + tls.Key : "");
+        var key = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(material)));
+        if (Clients.TryGetValue(key, out var kept)) return kept;
+        var built = Build(rawUrl, plain, anchored, host, identity ? tls : null, tls, code);
+        if (Clients.Count >= MaxCachedClients) Clients.Clear();
+        var winner = Clients.GetOrAdd(key, built);
+        if (!ReferenceEquals(winner, built)) built.Dispose();
+        return winner;
+    }
+
+    static HttpClient Build(string rawUrl, bool plain, bool anchored, string host, TlsOptions? identity, TlsOptions? tls, string code)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            // Redirects to plain http are never followed. .NET never follows an
+            // https URL to plain http (its 3xx is the answer), and a plain (so
+            // loopback) URL is not followed at all, so a redirect cannot carry the
+            // request off this machine in the clear. None of these protocols needs
+            // a redirect from a loopback http endpoint.
+            AllowAutoRedirect = !plain,
+        };
+        handler.SslOptions.EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls12 | System.Security.Authentication.SslProtocols.Tls13;
+        if (anchored)
+        {
+            X509Certificate2Collection ca;
+            try { ca = TrustStore(tls!.Ca); }
+            catch { throw new SamlException(code, rawUrl + ": the CA certificate cannot be read"); }
+            handler.SslOptions.RemoteCertificateValidationCallback = (_, cert, _, errors) => Accept(cert, errors, ca, host);
+        }
+        if (identity != null)
+        {
+            try
+            {
+                using var leaf = X509Certificate2.CreateFromPem(identity.Cert, identity.Key);
+                handler.SslOptions.ClientCertificates = new X509CertificateCollection { X509CertificateLoader.LoadPkcs12(leaf.Export(X509ContentType.Pfx), null) };
+            }
+            catch (Exception ex)
+            {
+                throw new SamlException(code, rawUrl + ": " + ex.Message, ex);
+            }
+        }
+        return new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+    }
+
     // Throws unless a plain http URL names a loopback host: 127.0.0.0/8, ::1
     // or the name localhost. Userinfo is never loopback, so
     // "http://localhost:80@host/" cannot pass as localhost. The message names

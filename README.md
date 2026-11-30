@@ -53,6 +53,19 @@ receiver.Stop();
 
 The receiver discovers the transmitter, keeps one poll stream (`urn:ietf:rfc:8936`), and verifies each Security Event Token against the published JWKS. `Stop` waits until a poll already running has finished. By default a session ends on `session-revoked`, `account-disabled`, `account-purged`, `credential-compromise`, and `sessions-revoked`.
 
+## Thread safety
+
+Build **one `ServiceProvider` and one `SignalsReceiver` per process** and share them across every request thread. Each user's state (the pending request ids, the login) belongs in that user's own session, never in a shared field.
+
+| Object | Shared across threads? | |
+|---|---|---|
+| `ServiceProvider` | Yes | `Login`, `Acs`, `AcsAsync`, `Metadata`, `RefreshMetadata` and `Decide` may run at once. An assertion is accepted once, whichever thread presents it. |
+| `IReplayCache` / `MemoryReplayCache` | Yes | `MemoryReplayCache` is per process. Several processes behind a load balancer pass their own `IReplayCache` over a shared store to `ServiceProvider.Create` or `FromFile`; its `CheckAndRecord` must be one atomic insert-if-absent. |
+| `MemorySessionIndex` | Yes | Every member takes one lock. |
+| `SignalsReceiver` | Yes | `Track`, `Untrack`, `On`, `PollOnce`, `Start` and `Stop` may run at once. Concurrent `Start` calls start one poll; a `Stop` during `Start` wins. |
+| The back channel | Yes | One `HttpClient` per trust setting, reused for every call, its connections recycled every two minutes. `Acs` (artifact binding) and `RefreshMetadata` block the calling thread for the exchange; `AcsAsync` and `RefreshMetadataAsync` do not. |
+| `SamlLogin`, `LoginRequest` | No | Values for one sign-in. |
+
 ## Tests
 
 ```bash

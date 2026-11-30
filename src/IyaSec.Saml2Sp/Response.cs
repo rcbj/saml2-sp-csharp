@@ -74,7 +74,7 @@ static class ResponseValidator
         public bool WantAssertionsSigned { get; init; } = true;
         public bool WantAssertionsEncrypted { get; init; }
         public bool AllowUnsolicited { get; init; }
-        public MemoryReplayCache Replay { get; init; } = null!;
+        public IReplayCache Replay { get; init; } = null!;
         public IReadOnlyList<string> ExpectedRequestIds { get; init; } = Array.Empty<string>();
         public DateTimeOffset Now { get; init; }
     }

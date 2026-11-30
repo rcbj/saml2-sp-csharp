@@ -82,6 +82,11 @@ public sealed class SignalsReceiver
 
     readonly object _sched = new();
     bool _running;
+    // Every Stop bumps the epoch (under _sched). A Start that sees it move
+    // while it discovered the stream (a Stop during Start) does not start
+    // polling; a second Start while one is under way returns at once.
+    int _epoch;
+    bool _starting;
     Timer? _timer;
     Flight? _inflight;
     int _busy;
@@ -171,12 +176,41 @@ public sealed class SignalsReceiver
         return this;
     }
 
+    /// <summary>
+    /// Discovers the transmitter, creates or finds the stream, and starts
+    /// polling. Safe from several threads: one starts, the others return. A
+    /// <see cref="Stop"/> while this runs wins, and polling does not start.
+    /// </summary>
+    /// <summary>Whether the receiver is polling.</summary>
+    public bool Running
+    {
+        get
+        {
+            lock (_sched) return _running;
+        }
+    }
+
     public void Start()
     {
+        int mine;
         lock (_sched)
         {
-            if (_running) return;
+            if (_running || _starting) return;
+            _starting = true;
+            mine = _epoch;
         }
+        try
+        {
+            StartAs(mine);
+        }
+        finally
+        {
+            lock (_sched) _starting = false;
+        }
+    }
+
+    void StartAs(int mine)
+    {
         ArmPep();
         var config = Discover();
         lock (_mu) _config = config;
@@ -189,7 +223,7 @@ public sealed class SignalsReceiver
             throw new SamlException("ssf", "the stream has no poll endpoint_url");
         lock (_sched)
         {
-            if (_running) return;
+            if (_running || _epoch != mine) return;
             _running = true;
         }
         QueueApplicationSubject();
@@ -202,6 +236,7 @@ public sealed class SignalsReceiver
     {
         lock (_sched)
         {
+            _epoch++;
             _running = false;
             _timer?.Dispose();
             _timer = null;
