@@ -22,17 +22,21 @@ The package is `IyaSec.Saml2Sp` and the namespace is `IyaSec.Saml`. `saml.json` 
 
 A `pep` object turns on the embedded Remote PEP (`IyaSec.IyaPep` 0.1.0). The application name is the service provider's entityID. `pdpUrl` defaults to the identity provider's entityID. `Decide` does not throw, and only a Permit is HTTP 200; every PEP failure is 403. `ssf.clientCertificate` and `ssf.clientKey` are the receiver's own TLS client identity (both or neither). [docs/remote-pep.md](docs/remote-pep.md) is the whole of it.
 
+**The PEP is optional, as the Rust crate's `pep` feature.** A plain `dotnet build` has none, needs no package that nuget.org lacks, and refuses a `pep` section when the configuration is read (`ConfigFile.PepNotBuilt`). `-p:IyaPep=true` builds it in. `IyaSec.IyaPep` is pinned to the `iya-pep-csharp` commit in `iya-pep.commit`, never a branch. `scripts/pack_iya_pep.sh iya-pep.commit /nupkg` packs it into `/nupkg`, and `nuget.config` lets that package come only from there. The test image, the demo image and `publish.yml` all build this way. The released `IyaSec.Saml2Sp` package is built with the PEP and carries `IyaSec.IyaPep.dll` itself rather than depending on a package no feed serves. Without the PEP, `ServiceProvider.Pep`, `Decide`, `DecideSession` and `SignalsReceiver.UsePep` do not exist, and `saml2-sp authzen-phase` refuses.
+
 ```sh
 docker compose build
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/demo:/app/demo" \
   saml2-sp-csharp-demo \
-  saml2-sp generate-keys --config demo/saml.json
+  saml2-sp generate-keys --config demo/saml.json --cn "saml2-sp-csharp demo SP"
 docker run --rm --user "$(id -u):$(id -g)" \
   -v "$PWD/demo:/app/demo" \
   saml2-sp-csharp-demo \
   saml2-sp metadata --config demo/saml.json
 ```
+
+`generate-keys` names the certificate `CN=<--cn, default 'saml2-sp service provider'>, O=saml2-sp`, with the entityID (`--entity-id`, else the configuration's `entityId`) as a subjectAltName URI: never a bare host such as `CN=localhost`. The install script names the demo's `CN=saml2-sp-csharp demo SP`. `python3 scripts/configure_iya_sts.py --new-sp-keys` replaces an existing key pair with one under that name and registers the new metadata. It keeps the old certificate's fingerprint in `generated/retired-sp-certificates.txt`, so its trust anchor and stored copy are taken off iya-sts.
 
 ## Shared Signals
 
@@ -55,7 +59,7 @@ The receiver discovers the transmitter, keeps one poll stream (`urn:ietf:rfc:893
 docker build --target test .
 ```
 
-The suite runs in a container. The image clones `iya-pep-csharp` at `79cee5a8908fdcc5e08d0fcedceb60b582f79692`, packs `IyaSec.IyaPep` 0.1.0 into `/nupkg`, and the PEP tests do not skip.
+The suite runs in a container. The image packs `IyaSec.IyaPep` from the commit `iya-pep.commit` names into `/nupkg`. It then runs the .NET suite with the PEP (`-p:IyaPep=true`), where the PEP tests do not skip, and again without it, where a `pep` section must be refused. Last come the install script's Python tests (`scripts/test_*.py`).
 
 Signatures and decryption are real (`System.Security.Cryptography.Xml` exclusive canonicalization, RSA, and AES-GCM). The stub identity provider is in the test project. Keys are generated in the test. The suite also covers the install script writing the whole trust chain where `idpCa` points and the library taking that file as its trust store, a forged leaf sent with the real CA certificates, the host-name check, and the generated password going to a `0600` file. No live iya-sts: that is `scripts/live_iya_sts.py`, below.
 

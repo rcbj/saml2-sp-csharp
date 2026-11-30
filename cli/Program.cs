@@ -6,11 +6,12 @@ using IyaSec.Saml;
 
 const string UsageText = """
 Usage:
-  saml2-sp generate-keys --config <saml.json> [--cn <name>] [--days <n>] [--bits <n>] [--force]
-  saml2-sp generate-keys --key <file> --cert <file> [--cn <name>] [--days <n>] [--bits <n>] [--force]
+  saml2-sp generate-keys --config <saml.json> [--cn <name>] [--entity-id <url>] [--days <n>] [--bits <n>] [--force]
+  saml2-sp generate-keys --key <file> --cert <file> [--cn <name>] [--entity-id <url>] [--days <n>] [--bits <n>] [--force]
       A new RSA key and a self-signed certificate, written where the configuration's privateKey and
       certificate point (or to --key and --cert). Refuses to replace existing files without --force.
-      The common name defaults to the host of the configuration's entityId.
+      The subject is CN=<--cn, default 'saml2-sp service provider'>, O=saml2-sp, and the entityID
+      (--entity-id, else the configuration's entityId) as a subjectAltName URI: never a bare host.
 
   saml2-sp metadata --config <saml.json> [--out <file>] [--entity-id <url>] [--acs-url <url>]
       This service provider's SAML metadata, from the configuration and its certificate. Written to
@@ -55,8 +56,12 @@ static void Run(string[] argv)
             Summarize(Console.OpenStandardInput());
             return;
         case "authzen-phase":
+#if IYA_PEP
             Environment.Exit(AuthzenLive.Run());
             return;
+#else
+            throw new InvalidOperationException("authzen-phase needs the embedded PEP: build with -p:IyaPep=true (see docs/remote-pep.md)");
+#endif
         default:
             throw new InvalidOperationException("unknown command " + command + "\n\n" + UsageText);
     }
@@ -106,22 +111,25 @@ static void GenerateKeys(Dictionary<string, string> parsed)
         if (!int.TryParse(rawBits, out bits) || bits is not (2048 or 3072 or 4096))
             throw new InvalidOperationException("--bits must be 2048, 3072 or 4096");
     }
-    using var pair = Keys.CreateSelfSignedKeyPair(paths.Cn, days, bits);
+    var subject = Keys.ServiceProviderSubject(paths.Cn, paths.EntityId);
+    using var pair = Keys.CreateSelfSignedKeyPair(subject, days, bits);
     WriteMode(paths.Key, pair.PrivateKeyPem, UnixFileMode.UserRead | UnixFileMode.UserWrite);
     WriteMode(paths.Cert, pair.CertificatePem, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
     Console.WriteLine("Wrote the private key  " + paths.Key + " (mode 600)");
     Console.WriteLine("Wrote the certificate  " + paths.Cert);
-    Console.WriteLine("  subject   CN=" + paths.Cn);
+    Console.WriteLine("  subject   " + subject.Name());
+    foreach (var uri in subject.Uris) Console.WriteLine("  URI SAN   " + uri);
     Console.WriteLine("  valid to  " + pair.ValidTo());
     Console.WriteLine("  sha256    " + pair.Fingerprint256());
 }
 
-static (string Key, string Cert, string Cn) KeyPaths(Dictionary<string, string> parsed)
+static (string Key, string Cert, string Cn, string EntityId) KeyPaths(Dictionary<string, string> parsed)
 {
     var configPath = parsed.GetValueOrDefault("config") ?? "";
     var key = parsed.GetValueOrDefault("key") ?? "";
     var cert = parsed.GetValueOrDefault("cert") ?? "";
     var cn = parsed.GetValueOrDefault("cn") ?? "";
+    var entityId = parsed.GetValueOrDefault("entity-id") ?? "";
     if (configPath.Length > 0)
     {
         var raw = ReadObject(configPath);
@@ -136,20 +144,11 @@ static (string Key, string Cert, string Cn) KeyPaths(Dictionary<string, string> 
         }
         if (key.Length == 0) key = At(RawString(raw, "privateKey"), "privateKey");
         if (cert.Length == 0) cert = At(RawString(raw, "certificate"), "certificate");
-        if (cn.Length == 0)
-        {
-            var entity = RawString(raw, "entityId");
-            if (entity.Length > 0)
-            {
-                if (Uri.TryCreate(entity, UriKind.Absolute, out var uri) && !string.IsNullOrEmpty(uri.Host)) cn = uri.Host;
-                else cn = entity;
-            }
-        }
+        if (entityId.Length == 0) entityId = RawString(raw, "entityId");
     }
     if (key.Length == 0 || cert.Length == 0)
         throw new InvalidOperationException("generate-keys needs --config, or --key and --cert\n\n" + UsageText);
-    if (cn.Length == 0) cn = "saml2-sp service provider";
-    return (Abs(key), Abs(cert), cn);
+    return (Abs(key), Abs(cert), cn, entityId);
 }
 
 static void WriteMetadata(Dictionary<string, string> parsed)

@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Iya CyberSecurity Solutions, LLC
 // SPDX-License-Identifier: MIT
 
+#if IYA_PEP
 using IyaSec.IyaPep;
+#endif
 
 namespace IyaSec.Saml;
 
@@ -32,7 +34,9 @@ public sealed class ServiceProvider
 {
     public Config Config { get; }
     public IdpMetadata Idp { get; private set; } = null!;
+#if IYA_PEP
     public Pep? Pep { get; private set; }
+#endif
     readonly MemoryReplayCache _replay;
 
     ServiceProvider(Config config, MemoryReplayCache replay)
@@ -61,6 +65,7 @@ public sealed class ServiceProvider
 
     void StartPep()
     {
+#if IYA_PEP
         if (Config.Pep == null) return;
         var entityId = Idp == null || string.IsNullOrEmpty(Idp.EntityId) ? "" : Idp.EntityId;
         Pep = EmbeddedPep.Build(Config.Pep, entityId, Config.EntityId, Config.PrivateKeyPem, Config.SsfClientKey);
@@ -73,8 +78,10 @@ public sealed class ServiceProvider
             var detail = ex is PepException pep && pep.Detail.Length > 0 ? pep.Detail : ex.Message;
             throw new SamlException("config", detail, ex);
         }
+#endif
     }
 
+#if IYA_PEP
     public Decision Decide(SamlLogin login, Access access)
     {
         if (Pep == null) return Decision.Unavailable("no pep section is configured");
@@ -87,6 +94,7 @@ public sealed class ServiceProvider
             return Decision.Deny("no signed-in session");
         return Decide(login, access);
     }
+#endif
 
     public static string PostFormHtml(string action, IReadOnlyDictionary<string, string> fields, string? nonce = null, string? title = null, IReadOnlyList<string>? order = null) =>
         Bindings.PostFormHtml(action, fields, nonce, title, order);

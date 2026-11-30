@@ -5,7 +5,9 @@ using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+#if IYA_PEP
 using IyaSec.IyaPep;
+#endif
 using IyaSec.Saml;
 
 const long SessionMs = 8 * 60 * 60 * 1000;
@@ -70,8 +72,10 @@ var serve = Task.Run(() =>
 });
 stopped.Wait();
 receiver?.Stop();
+#if IYA_PEP
 try { spValue?.Pep?.Stop(); } catch { }
 try { spValue?.Pep?.Close(); } catch { }
+#endif
 try { listener.Close(); } catch { }
 serve.Wait(TimeSpan.FromSeconds(2));
 
@@ -252,6 +256,7 @@ void StartReceiver(ServiceProvider sp)
             },
         });
         built.On("*", Remember);
+#if IYA_PEP
         if (sp.Pep != null)
         {
             built.UsePep(sp.Pep);
@@ -261,6 +266,7 @@ void StartReceiver(ServiceProvider sp)
                 add = SignalsReceiver.AddSubjectsSetting(block);
             built.AddSubjects(add);
         }
+#endif
     }
     catch (Exception ex)
     {
@@ -647,6 +653,9 @@ bool HasPep()
 Dictionary<string, object?> PepStatusMap()
 {
     if (!HasPep()) return new Dictionary<string, object?>();
+#if !IYA_PEP
+    return new Dictionary<string, object?> { ["enabled"] = false, ["running"] = false, ["lastError"] = "this demo was built without the embedded PEP (-p:IyaPep=true)" };
+#else
     try
     {
         var sp = Provider();
@@ -658,6 +667,7 @@ Dictionary<string, object?> PepStatusMap()
     {
         return new Dictionary<string, object?> { ["running"] = false, ["lastError"] = ex.Message };
     }
+#endif
 }
 
 string PepFragment()
@@ -707,6 +717,11 @@ void Protected(HttpListenerContext ctx, string action, string resourceType, stri
         WritePage(ctx, "Sign in first", "<h1>Sign in first</h1><p><a class=\"button primary\" href=\"/login\">Sign in</a></p>", 401);
         return;
     }
+#if !IYA_PEP
+    // Built without the embedded PEP: nothing can be decided, and only a
+    // Permit is ever a 200.
+    WritePage(ctx, "Not allowed", SiteNav() + "<h1>Not allowed</h1><p class=\"problem\">This demo was built without the embedded PEP.</p>", 403, true);
+#else
     Decision decision;
     try
     {
@@ -733,8 +748,10 @@ void Protected(HttpListenerContext ctx, string action, string resourceType, stri
     }
     var (title, body) = DecisionBody(action, resourceType, resourceId, decision);
     WritePage(ctx, title, SiteNav() + body, decision.HttpStatus, true);
+#endif
 }
 
+#if IYA_PEP
 static (string Title, string Body) DecisionBody(string action, string resourceType, string resourceId, Decision decision)
 {
     var kind = decision.Kind.ToString().ToUpperInvariant();
@@ -762,6 +779,7 @@ static (string Title, string Body) DecisionBody(string action, string resourceTy
         return ("Forbidden", "<h1>Not allowed</h1><p class=\"problem\">The PEP denied <code>" + actionHtml + "</code> on order " + idHtml + ": " + why + "</p>");
     return ("Forbidden", "<h1>No decision</h1><p class=\"problem\">The PEP could not decide.</p>");
 }
+#endif
 
 static void WriteBytes(HttpListenerContext ctx, int status, string body, string type)
 {
