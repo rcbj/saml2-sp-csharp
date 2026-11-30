@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\IyaSec.Saml2Sp\IyaSec.Saml2Sp.csproj" />
+    <PackageReference Include="IyaSec.IyaPep" Version="0.1.0" />
   </ItemGroup>
 
   <PropertyGroup>
