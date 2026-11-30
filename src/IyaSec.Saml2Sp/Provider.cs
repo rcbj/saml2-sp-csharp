@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Iya CyberSecurity Solutions, LLC
 // SPDX-License-Identifier: MIT
 
+using IyaSec.IyaPep;
+
 namespace IyaSec.Saml;
 
 public sealed class LoginOptions
@@ -30,6 +32,7 @@ public sealed class ServiceProvider
 {
     public Config Config { get; }
     public IdpMetadata Idp { get; private set; } = null!;
+    public Pep? Pep { get; private set; }
     readonly MemoryReplayCache _replay;
 
     ServiceProvider(Config config, MemoryReplayCache replay)
@@ -43,6 +46,7 @@ public sealed class ServiceProvider
         var resolved = ConfigFile.Resolve(config, baseDir);
         var sp = new ServiceProvider(resolved, replay ?? new MemoryReplayCache());
         sp.RefreshMetadata();
+        sp.StartPep();
         return sp;
     }
 
@@ -51,7 +55,37 @@ public sealed class ServiceProvider
         var resolved = ConfigFile.Read(path, overrides);
         var sp = new ServiceProvider(resolved, replay ?? new MemoryReplayCache());
         sp.RefreshMetadata();
+        sp.StartPep();
         return sp;
+    }
+
+    void StartPep()
+    {
+        if (Config.Pep == null) return;
+        var entityId = Idp == null || string.IsNullOrEmpty(Idp.EntityId) ? "" : Idp.EntityId;
+        Pep = EmbeddedPep.Build(Config.Pep, entityId, Config.EntityId, Config.PrivateKeyPem, Config.SsfClientKey);
+        try
+        {
+            Pep.Start();
+        }
+        catch (Exception ex)
+        {
+            var detail = ex is PepException pep && pep.Detail.Length > 0 ? pep.Detail : ex.Message;
+            throw new SamlException("config", detail, ex);
+        }
+    }
+
+    public Decision Decide(SamlLogin login, Access access)
+    {
+        if (Pep == null) return Decision.Unavailable("no pep section is configured");
+        return Pep.Decide(EmbeddedPep.SubjectOf(login), access);
+    }
+
+    public Decision DecideSession(MemorySessionIndex? sessions, string? localId, SamlLogin login, Access access)
+    {
+        if (sessions == null || localId == null || !sessions.Contains(localId))
+            return Decision.Deny("no signed-in session");
+        return Decide(login, access);
     }
 
     public static string PostFormHtml(string action, IReadOnlyDictionary<string, string> fields, string? nonce = null, string? title = null, IReadOnlyList<string>? order = null) =>

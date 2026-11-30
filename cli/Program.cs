@@ -19,6 +19,10 @@ Usage:
   saml2-sp summarize-idp
       Read identity-provider metadata on standard input. Write its entityID, its SSO URL, and one
       artifact-resolution URL per line.
+
+  saml2-sp authzen-phase
+      One AuthZEN phase. AUTHZEN_LIVE names the JSON settings. Writes that file's out path and
+      exits 1 when central and local disagree with each other or with the table.
 """;
 
 try
@@ -49,6 +53,9 @@ static void Run(string[] argv)
             return;
         case "summarize-idp":
             Summarize(Console.OpenStandardInput());
+            return;
+        case "authzen-phase":
+            Environment.Exit(AuthzenLive.Run());
             return;
         default:
             throw new InvalidOperationException("unknown command " + command + "\n\n" + UsageText);

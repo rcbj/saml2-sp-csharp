@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Iya CyberSecurity Solutions, LLC
 // SPDX-License-Identifier: MIT
 
+using IyaSec.IyaPep;
+
 namespace IyaSec.Saml;
 
 public interface ISignalLogger
@@ -64,6 +66,14 @@ public sealed class SignalsReceiver
     Dictionary<string, Dictionary<string, string>> _errs = new();
     readonly Dictionary<string, List<Func<SignalEvent, Exception?>>> _handlers = new();
 
+    const int MaxSubjectCalls = 1000;
+    Pep? _pep;
+    bool _addSubjects = true;
+    readonly List<(bool Add, string Kind, string Value)> _subjectCalls = new();
+    readonly object _subjectLock = new();
+    string? _subjectError;
+    string? _pepStream;
+
     readonly object _sched = new();
     bool _running;
     Timer? _timer;
@@ -102,10 +112,46 @@ public sealed class SignalsReceiver
         return new SignalsReceiver(opt);
     }
 
-    public void Track(string localId, SamlLogin login, DateTimeOffset? expiresAt) =>
-        _index.Add(MemorySessionIndex.TrackedFrom(localId, login, _subjectAttribute, expiresAt));
+    public MemorySessionIndex SessionIndex => _index;
 
-    public void Untrack(string localId) => _index.Remove(localId);
+    public string? SubjectError => _subjectError;
+
+    public static bool AddSubjectsSetting(IReadOnlyDictionary<string, object?>? ssf)
+    {
+        if (ssf == null || !ssf.ContainsKey("addSubjects") || ssf["addSubjects"] == null) return true;
+        if (ssf["addSubjects"] is bool flag) return flag;
+        throw new SamlException("config", "ssf.addSubjects must be true or false");
+    }
+
+    public SignalsReceiver UsePep(Pep pep)
+    {
+        _pep = pep;
+        return this;
+    }
+
+    public SignalsReceiver AddSubjects(bool addSubjects)
+    {
+        _addSubjects = addSubjects;
+        return this;
+    }
+
+    internal IReadOnlyList<(bool Add, string Kind, string Value)> SubjectCalls
+    {
+        get
+        {
+            lock (_subjectLock) return _subjectCalls.ToList();
+        }
+    }
+
+    public void Track(string localId, SamlLogin login, DateTimeOffset? expiresAt)
+    {
+        var record = MemorySessionIndex.TrackedFrom(localId, login, _subjectAttribute, expiresAt);
+        _index.Add(record);
+        if (!_addSubjects) return;
+        foreach (var (kind, value) in Identifiers(record)) QueueSubject(true, kind, value);
+    }
+
+    public void Untrack(string localId) => Forget(localId);
 
     public SignalsReceiver On(string eventType, Func<SignalEvent, Exception?> handler)
     {
@@ -123,19 +169,22 @@ public sealed class SignalsReceiver
         {
             if (_running) return;
         }
+        ArmPep();
         var config = Discover();
         lock (_mu) _config = config;
         Jwks(true);
         var stream = EnsureStream();
+        lock (_mu) Stream = stream;
+        ReportStreamAtStart();
         var delivery = AsObject(stream.TryGetValue("delivery", out var deliveryRaw) ? deliveryRaw : null);
         if (delivery == null || Text(delivery, "endpoint_url").Length == 0)
             throw new SamlException("ssf", "the stream has no poll endpoint_url");
         lock (_sched)
         {
             if (_running) return;
-            lock (_mu) Stream = stream;
             _running = true;
         }
+        QueueApplicationSubject();
         var delivered = AsList(stream.TryGetValue("events_delivered", out var deliveredRaw) ? deliveredRaw : null);
         _log.Info("ssf: polling stream " + Text(stream, "stream_id") + " at " + Text(delivery, "endpoint_url") + ", delivering " + (delivered?.Count ?? 0) + " event type(s)");
         Iteration();
@@ -150,6 +199,7 @@ public sealed class SignalsReceiver
             _timer = null;
         }
         _idle.Wait();
+        if (_pep != null) SetPepStream("down");
     }
 
     public bool PollOnce()
@@ -175,11 +225,13 @@ public sealed class SignalsReceiver
         {
             var more = PollNow();
             mine!.More = more;
+            ReportPepStream(true);
             return more;
         }
         catch (Exception ex)
         {
             mine!.Error = ex;
+            ReportPepStream(false);
             throw;
         }
         finally
@@ -226,6 +278,7 @@ public sealed class SignalsReceiver
 
     bool PollNow()
     {
+        SendSubjectCalls();
         List<string> ack;
         Dictionary<string, Dictionary<string, string>> setErrs;
         string url;
@@ -376,7 +429,7 @@ public sealed class SignalsReceiver
                         signal.Ended = false;
                     }
                     if (signal.Ended)
-                        foreach (var localId in sessions) _index.Remove(localId);
+                        foreach (var localId in sessions) Forget(localId);
                 }
                 List<Func<SignalEvent, Exception?>> handlers;
                 lock (_mu)
@@ -486,7 +539,8 @@ public sealed class SignalsReceiver
             {
                 if (item is not Dictionary<string, object?> stream || Text(stream, "stream_id").Length == 0) continue;
                 var delivery = AsObject(stream.TryGetValue("delivery", out var deliveryRaw) ? deliveryRaw : null);
-                if (delivery != null && Text(delivery, "method") == PollMethod) return stream;
+                if (delivery != null && Text(delivery, "method") == PollMethod)
+                    return WithRequestedEvents(stream, endpoint);
             }
         }
         else if (status != 404)
@@ -501,6 +555,229 @@ public sealed class SignalsReceiver
         if ((createdStatus != 200 && createdStatus != 201) || created is not Dictionary<string, object?> made || Text(made, "stream_id").Length == 0)
             throw new SamlException("ssf", "creating a stream at " + endpoint + " answered " + createdStatus + ": " + Clip(JsonMaps.Stringify(created)));
         return made;
+    }
+
+    Dictionary<string, object?> WithRequestedEvents(Dictionary<string, object?> found, string endpoint)
+    {
+        var requested = StringList(found, "events_requested") ?? StringList(found, "events_delivered");
+        if (requested == null) return found;
+        var missing = _eventsRequested.Where(item => !requested.Contains(item)).ToList();
+        if (missing.Count == 0) return found;
+        var streamId = Text(found, "stream_id");
+        var merged = new List<string>(requested);
+        merged.AddRange(missing);
+        var added = string.Join(", ", missing);
+        try
+        {
+            var (status, parsed) = Call("PATCH", endpoint, new Dictionary<string, object?>
+            {
+                ["stream_id"] = streamId,
+                ["events_requested"] = merged,
+            }, true);
+            if (status == 200 && parsed is Dictionary<string, object?> body && Text(body, "stream_id") == streamId)
+            {
+                if (!body.ContainsKey("delivery") && found.TryGetValue("delivery", out var delivery) && delivery != null)
+                    body["delivery"] = delivery;
+                return body;
+            }
+            _log.Error("ssf: adding " + added + " to stream " + streamId + " answered " + status + ": " + Clip(JsonMaps.Stringify(parsed)));
+        }
+        catch (Exception ex)
+        {
+            _log.Error("ssf: adding " + added + " to stream " + streamId + " failed: " + ex.Message);
+        }
+        return found;
+    }
+
+    void ArmPep()
+    {
+        if (_pep == null) return;
+        var tlsKey = _tls == null ? "" : _tls.Key;
+        if (tlsKey.Length > 0 && EmbeddedPep.SameThumbprint(tlsKey, _pep.KeyThumbprint()))
+            throw new SamlException("config", "the receiver's TLS client key (ssf.clientKey, or the SP's privateKey it falls back to) is pep.assertionKey; the PEP needs a key of its own");
+        if (!EmbeddedPep.WantsEvents(_pep))
+        {
+            _pep = null;
+            return;
+        }
+        var eventType = Pep.PoliciesChangedEvent;
+        if (!_eventsRequested.Contains(eventType)) _eventsRequested.Add(eventType);
+        var bound = _pep;
+        On(eventType, signal =>
+        {
+            try
+            {
+                bound.OnPolicyEvent(JNode.Parse(JsonMaps.Stringify(signal.Payload)));
+            }
+            catch (Exception ex)
+            {
+                _log.Error("ssf: the PEP refused a policy event (the SET is still acknowledged): " + ex.Message);
+            }
+            return null;
+        });
+    }
+
+    void ReportStreamAtStart()
+    {
+        if (_pep == null) return;
+        Dictionary<string, object?> stream;
+        lock (_mu) stream = Stream;
+        var delivered = PolicyListed(stream, "events_delivered");
+        var requested = PolicyListed(stream, "events_requested");
+        var carried = delivered ?? requested ?? true;
+        var state = carried ? "requested" : "excluded";
+        _pepStream = state;
+        SetPepStream(state);
+    }
+
+    void ReportPepStream(bool ok)
+    {
+        if (_pep == null) return;
+        if (ok)
+        {
+            if (_pepStream != null) SetPepStream(_pepStream);
+        }
+        else SetPepStream("down");
+    }
+
+    void SetPepStream(string state)
+    {
+        try
+        {
+            EventStream value = state switch
+            {
+                "requested" => EventStream.Requested,
+                "excluded" => EventStream.Excluded,
+                "down" => EventStream.Down,
+                _ => EventStream.None,
+            };
+            _pep?.SetEventStream(value);
+        }
+        catch (Exception ex)
+        {
+            _log.Warn("ssf: the PEP was not told the stream is " + state + ": " + ex.Message);
+        }
+    }
+
+    internal void QueueApplicationSubject()
+    {
+        if (!_addSubjects || _pep == null) return;
+        var application = _pep.Config().Application ?? "";
+        if (application.Length == 0) return;
+        lock (_subjectLock) _subjectCalls.Insert(0, (true, "opaque", application));
+    }
+
+    void Forget(string localId)
+    {
+        var record = _index.Take(localId);
+        if (record == null || !_addSubjects) return;
+        foreach (var (kind, value) in Identifiers(record))
+        {
+            var others = kind == "email" ? _index.ByEmail(value) : _index.ByPerson(value);
+            if (others.Count == 0) QueueSubject(false, kind, value);
+        }
+    }
+
+    void QueueSubject(bool add, string kind, string value)
+    {
+        lock (_subjectLock)
+        {
+            if (_subjectCalls.Count >= MaxSubjectCalls)
+            {
+                _subjectCalls.RemoveAt(0);
+                _log.Warn("ssf: too many Add/Remove Subject calls waiting for the transmitter; dropped the oldest");
+            }
+            _subjectCalls.Add((add, kind, value));
+        }
+    }
+
+    void SendSubjectCalls()
+    {
+        string addEndpoint;
+        string removeEndpoint;
+        string issuer;
+        string streamId;
+        lock (_mu)
+        {
+            addEndpoint = Text(_config, "add_subject_endpoint");
+            removeEndpoint = Text(_config, "remove_subject_endpoint");
+            issuer = Text(_config, "issuer");
+            streamId = Text(Stream, "stream_id");
+        }
+        if (streamId.Length == 0) return;
+        List<(bool Add, string Kind, string Value)> calls;
+        lock (_subjectLock)
+        {
+            calls = _subjectCalls.ToList();
+            _subjectCalls.Clear();
+        }
+        foreach (var (add, kind, value) in calls)
+        {
+            var endpoint = add ? addEndpoint : removeEndpoint;
+            var what = add ? "adding" : "removing";
+            if (endpoint.Length == 0) continue;
+            var subject = new Dictionary<string, object?> { ["format"] = kind };
+            if (kind == "email") subject["email"] = value;
+            else if (kind == "opaque") subject["id"] = value;
+            else
+            {
+                subject["iss"] = issuer;
+                subject["sub"] = value;
+            }
+            var body = new Dictionary<string, object?>
+            {
+                ["stream_id"] = streamId,
+                ["subject"] = subject,
+            };
+            if (add) body["verified"] = true;
+            var unexpected = true;
+            string line;
+            try
+            {
+                var (status, parsed) = Call("POST", endpoint, body, true);
+                if (status == 200 || status == 204) continue;
+                if (status == 403)
+                {
+                    unexpected = false;
+                    line = "ssf: " + what + " an " + kind + " subject on stream " + streamId + " was refused (403; the transmitter may know no active session for it yet); not retried";
+                }
+                else line = "ssf: " + what + " an " + kind + " subject on stream " + streamId + " answered " + status + ": " + Clip(JsonMaps.Stringify(parsed));
+            }
+            catch (Exception ex)
+            {
+                line = "ssf: " + what + " an " + kind + " subject on stream " + streamId + " failed: " + ex.Message;
+            }
+            if (unexpected) _log.Error(line);
+            else _log.Warn(line);
+            _subjectError = line;
+        }
+    }
+
+    static List<(string Kind, string Value)> Identifiers(SessionRecord record)
+    {
+        var found = new List<(string, string)>();
+        if (record.Person.Length > 0) found.Add(("iss_sub", record.Person));
+        if (record.Email.Length > 0) found.Add(("email", record.Email));
+        return found;
+    }
+
+    static bool? PolicyListed(Dictionary<string, object?> stream, string key)
+    {
+        if (!stream.TryGetValue(key, out var value) || value is not List<object?> list) return null;
+        var wanted = Pep.PoliciesChangedEvent;
+        foreach (var item in list)
+            if (item is string text && text == wanted) return true;
+        return false;
+    }
+
+    static List<string>? StringList(Dictionary<string, object?> obj, string key)
+    {
+        if (!obj.TryGetValue(key, out var value) || value is not List<object?> list) return null;
+        var found = new List<string>();
+        foreach (var item in list)
+            if (item is string text) found.Add(text);
+            else found.Add(Convert.ToString(item, System.Globalization.CultureInfo.InvariantCulture) ?? "");
+        return found;
     }
 
     (int Status, object? Parsed) Call(string method, string url, object? body, bool hasBody)

@@ -59,6 +59,27 @@ public sealed class MemorySessionIndex
         lock (_gate) Drop(localId);
     }
 
+    public SessionRecord? Take(string localId)
+    {
+        lock (_gate)
+        {
+            if (!_sessions.TryGetValue(localId, out var found)) return null;
+            Drop(localId);
+            return found;
+        }
+    }
+
+    public bool Contains(string? localId)
+    {
+        if (localId == null) return false;
+        lock (_gate)
+        {
+            if (!_sessions.TryGetValue(localId, out var found)) return false;
+            if (found.ExpiresAt == null) return true;
+            return found.ExpiresAt.Value.ToUnixTimeMilliseconds() > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        }
+    }
+
     public List<string> ByPerson(string person)
     {
         lock (_gate) return Find(session => session.Person == person);

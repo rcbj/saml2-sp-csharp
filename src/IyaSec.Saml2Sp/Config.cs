@@ -28,6 +28,9 @@ public sealed class Config
     public string IdpCa { get; init; } = "";
     public string IdpEntityId { get; init; } = "";
     public string NameIdFormat { get; init; } = "";
+    public Dictionary<string, object?>? Pep { get; init; }
+    public string SsfClientCertificate { get; init; } = "";
+    public string SsfClientKey { get; init; } = "";
 
     public bool Has(string key) => key == "signals" && Signals.HasValue;
 }
@@ -86,6 +89,8 @@ public static class ConfigFile
                 if (raw is not bool)
                     throw new SamlException("config", "signals must be true or false");
             }
+            var idpCa = config.TryGetValue("idpCa", out var ca) && ca is string caText && caText.Length > 0 ? Material(caText, basePath, "idpCa") : "";
+            var ssfClient = EmbeddedPep.SsfClient(config.TryGetValue("ssf", out var ssfRaw) ? ssfRaw : null, basePath);
             var resolved = new Config
             {
                 EntityId = entity,
@@ -102,9 +107,12 @@ public static class ConfigFile
                 RequestBinding = OneOf(config, "requestBinding", new[] { "redirect", "post" }, "redirect"),
                 ResponseBinding = OneOf(config, "responseBinding", new[] { "post", "redirect", "artifact" }, "post"),
                 Signals = config.TryGetValue("signals", out var sig) && sig is false ? false : null,
-                IdpCa = config.TryGetValue("idpCa", out var ca) && ca is string caText && caText.Length > 0 ? Material(caText, basePath, "idpCa") : "",
+                IdpCa = idpCa,
                 IdpEntityId = config.TryGetValue("idpEntityId", out var id) && id is string idText ? idText : "",
                 NameIdFormat = config.TryGetValue("nameIdFormat", out var format) && format is string formatText ? formatText : "",
+                Pep = EmbeddedPep.Section(config, basePath, idpCa),
+                SsfClientCertificate = ssfClient?.Cert ?? "",
+                SsfClientKey = ssfClient?.Key ?? "",
             };
             return resolved;
         }

@@ -6,16 +6,25 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS test
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1
 ENV DOTNET_NOLOGO=1
-RUN apt-get update && apt-get install -y --no-install-recommends python3 openssl \
+RUN apt-get update && apt-get install -y --no-install-recommends python3 openssl git ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
+RUN git clone --branch develop --single-branch https://github.com/rcbj/iya-pep-csharp.git /tmp/iya-pep \
+ && git -C /tmp/iya-pep checkout --detach 79cee5a8908fdcc5e08d0fcedceb60b582f79692 \
+ && dotnet pack /tmp/iya-pep/src/IyaSec.IyaPep/IyaSec.IyaPep.csproj -c Release -p:IsPackable=true -o /nupkg --nologo
 COPY . .
 RUN dotnet test --nologo
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1
 ENV DOTNET_NOLOGO=1
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
+RUN git clone --branch develop --single-branch https://github.com/rcbj/iya-pep-csharp.git /tmp/iya-pep \
+ && git -C /tmp/iya-pep checkout --detach 79cee5a8908fdcc5e08d0fcedceb60b582f79692 \
+ && dotnet pack /tmp/iya-pep/src/IyaSec.IyaPep/IyaSec.IyaPep.csproj -c Release -p:IsPackable=true -o /nupkg --nologo
+COPY nuget.config nuget.config
 COPY src src
 COPY cli cli
 COPY demo/IyaSec.Saml2Sp.Demo demo/IyaSec.Saml2Sp.Demo
@@ -43,6 +52,7 @@ WORKDIR /app
 # build still succeeds. Keys, metadata and passwords never enter the image.
 COPY demo demo
 COPY scripts scripts
+COPY src/authzen src/authzen
 COPY LICENSE README.md VERSION ./
 ENV PORT=3000
 EXPOSE 3000

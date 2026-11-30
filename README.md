@@ -20,6 +20,8 @@ The package is `IyaSec.Saml2Sp` and the namespace is `IyaSec.Saml`. `saml.json` 
 
 `Login` returns a redirect URL or `PostFormHtml` fields. `Acs` accepts a POST body as a string or a map. Artifact resolution is a signed SOAP `ArtifactResolve`. HTTP-Redirect query signatures use RSA-SHA256 (`http://www.w3.org/2001/04/xmldsig-more#rsa-sha256`). Success is `urn:oasis:names:tc:SAML:2.0:status:Success`.
 
+A `pep` object turns on the embedded Remote PEP (`IyaSec.IyaPep` 0.1.0). The application name is the service provider's entityID. `pdpUrl` defaults to the identity provider's entityID. `Decide` does not throw, and only a Permit is HTTP 200; every PEP failure is 403. `ssf.clientCertificate` and `ssf.clientKey` are the receiver's own TLS client identity (both or neither). [docs/remote-pep.md](docs/remote-pep.md) is the whole of it.
+
 ```sh
 docker compose build
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
@@ -53,7 +55,7 @@ The receiver discovers the transmitter, keeps one poll stream (`urn:ietf:rfc:893
 docker build --target test .
 ```
 
-The suite runs in a container.
+The suite runs in a container. The image clones `iya-pep-csharp` at `79cee5a8908fdcc5e08d0fcedceb60b582f79692`, packs `IyaSec.IyaPep` 0.1.0 into `/nupkg`, and the PEP tests do not skip.
 
 Signatures and decryption are real (`System.Security.Cryptography.Xml` exclusive canonicalization, RSA, and AES-GCM). The stub identity provider is in the test project. Keys are generated in the test. The suite also covers the install script writing the whole trust chain where `idpCa` points and the library taking that file as its trust store, a forged leaf sent with the real CA certificates, the host-name check, and the generated password going to a `0600` file. No live iya-sts: that is `scripts/live_iya_sts.py`, below.
 
@@ -72,7 +74,7 @@ python3 scripts/live_iya_sts.py
 IYA_STS_IMAGE=iya-sts-live:main LIVE_STS_PORT=18526 LIVE_DEMO_PORT=18626 python3 scripts/live_iya_sts.py
 ```
 
-The defaults are 18526 for iya-sts and 18626 for the demo. Do not bind host ports 3000, 8081, or 18481 to 18495. The containers are `iya-sts-live-saml2-sp-csharp` and `saml2-sp-csharp-live-demo`, and the script removes both. Secrets reach `docker run` as `-e NAME`, never on the command line. A second run against an already-registered service provider needs a fresh iya-sts.
+The defaults are 18526 for iya-sts and 18626 for the demo. Do not bind host ports 3000, 8081, or 18481 to 18495. The containers are `iya-sts-live-saml2-sp-csharp` and `saml2-sp-csharp-live-demo`, and the script removes both. Secrets reach `docker run` as `-e NAME`, never on the command line. A second run against an already-registered service provider needs a fresh iya-sts. The demo mounts `ssf-client.key` and `ssf-client.crt` when the install script wrote them. `python3 scripts/live_iya_sts.py --pep` also checks `GET /attribute-protected` and `GET /orders/42` in central mode and then in local mode. `python3 scripts/live_authzen.py` (ports 18518 and 18618) and `python3 scripts/live_ui.py` (ports 18519 and 18619) are the AuthZEN table and the browser pass.
 
 iya-sts main may set the assertion SessionIndex to the assertion id. The CAEP session-revoked subject names the sign-on session, so the index finds nobody. The demo then ends its one session from the event handler (`Remember` in `demo/IyaSec.Saml2Sp.Demo/Program.cs`). That is demo code.
 

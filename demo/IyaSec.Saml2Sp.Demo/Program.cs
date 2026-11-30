@@ -5,6 +5,7 @@ using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
+using IyaSec.IyaPep;
 using IyaSec.Saml;
 
 const long SessionMs = 8 * 60 * 60 * 1000;
@@ -69,6 +70,8 @@ var serve = Task.Run(() =>
 });
 stopped.Wait();
 receiver?.Stop();
+try { spValue?.Pep?.Stop(); } catch { }
+try { spValue?.Pep?.Close(); } catch { }
 try { listener.Close(); } catch { }
 serve.Wait(TimeSpan.FromSeconds(2));
 
@@ -218,10 +221,17 @@ void StartReceiver(ServiceProvider sp)
         return;
     }
     if (ssfTransmitter.Length == 0 || receiver != null) return;
+    var cert = sp.Config.SsfClientCertificate;
+    var key = sp.Config.SsfClientKey;
+    if (cert.Length == 0 || key.Length == 0)
+    {
+        cert = sp.Config.CertificatePem;
+        key = sp.Config.PrivateKeyPem;
+    }
     var tls = new TlsOptions
     {
-        Cert = sp.Config.CertificatePem,
-        Key = sp.Config.PrivateKeyPem,
+        Cert = cert,
+        Key = key,
         Ca = sp.Config.IdpCa,
     };
     SignalsReceiver built;
@@ -242,6 +252,15 @@ void StartReceiver(ServiceProvider sp)
             },
         });
         built.On("*", Remember);
+        if (sp.Pep != null)
+        {
+            built.UsePep(sp.Pep);
+            var add = true;
+            var file = ReadFile();
+            if (file.TryGetValue("ssf", out var ssfRaw) && ssfRaw is Dictionary<string, object?> block)
+                add = SignalsReceiver.AddSubjectsSetting(block);
+            built.AddSubjects(add);
+        }
     }
     catch (Exception ex)
     {
@@ -296,13 +315,15 @@ void LiveStatus(HttpListenerContext ctx)
     List<Dictionary<string, object?>> seen;
     lock (sessionsGate)
         seen = events.Select(item => new Dictionary<string, object?> { ["type"] = item.Type, ["jti"] = item.Jti }).ToList();
-    var body = JsonMaps.Stringify(new Dictionary<string, object?>
+    var bodyMap = new Dictionary<string, object?>
     {
         ["signedIn"] = current != null,
-        ["subject"] = current?.Login.NameId,
+        ["subject"] = current == null ? null : DisplayName(current.Login),
         ["receiver"] = receiverState,
         ["events"] = seen,
-    });
+    };
+    if (HasPep()) bodyMap["pep"] = PepStatusMap();
+    var body = JsonMaps.Stringify(bodyMap);
     ctx.Response.AppendHeader("cache-control", "no-store");
     WriteBytes(ctx, 200, body, "application/json");
 }
@@ -328,6 +349,9 @@ void Route(HttpListenerContext ctx)
         case "/app.js":
             ServeFile(ctx, "demo/public/app.js", "text/javascript");
             return;
+        case "/pep.js":
+            ServeFile(ctx, "demo/public/pep.js", "text/javascript");
+            return;
         case "/saml/metadata":
             try
             {
@@ -351,6 +375,30 @@ void Route(HttpListenerContext ctx)
             Page(ctx);
             return;
     }
+    if (path == "/attribute-protected")
+    {
+        Protected(ctx, ctx.Request.HttpMethod == "GET" ? "read" : "write", "attribute-protected", "attr1");
+        return;
+    }
+    if (path.StartsWith("/orders/", StringComparison.Ordinal))
+    {
+        var id = path[8..];
+        if (id.Length > 0 && !id.Contains('/'))
+        {
+            Protected(ctx, ctx.Request.HttpMethod == "GET" ? "read" : "write", "order", id);
+            return;
+        }
+    }
+    if (path == "/pep-status" && ctx.Request.HttpMethod == "GET")
+    {
+        PepStatus(ctx, false);
+        return;
+    }
+    if (path == "/pep-status.html" && ctx.Request.HttpMethod == "GET")
+    {
+        PepStatus(ctx, true);
+        return;
+    }
     WriteBytes(ctx, 404, "not found", "text/plain");
 }
 
@@ -363,13 +411,21 @@ void Page(HttpListenerContext ctx)
     var body = "<h1>SAML service provider</h1>";
     if (problem.Length > 0 && current == null) body += "<p class=\"problem\">" + WebUtility.HtmlEncode(problem) + "</p>";
     body += "<p>Shared Signals: " + WebUtility.HtmlEncode(receiverState) + "</p>";
+    var scripts = false;
     if (current != null)
     {
-        body += "<p>Signed in as <strong>" + WebUtility.HtmlEncode(current.Login.NameId) + "</strong> (" + WebUtility.HtmlEncode(current.Login.Binding) + ").</p>";
+        var name = DisplayName(current.Login);
+        body = SiteNav() + body;
+        body += "<p>Signed in as <strong>" + WebUtility.HtmlEncode(name) + "</strong> (" + WebUtility.HtmlEncode(current.Login.Binding) + ").</p>";
         body += "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Log out</button></form>";
+        if (HasPep())
+        {
+            body += "<div id=\"pep-panel\">" + PepFragment() + "</div>";
+            scripts = true;
+        }
     }
     else if (problem.Length == 0) body += "<p><a href=\"/login\">Sign in</a></p>";
-    WritePage(ctx, "saml2-sp", body, 200);
+    WritePage(ctx, "saml2-sp", body, 200, scripts);
 }
 
 void Login(HttpListenerContext ctx)
@@ -566,10 +622,145 @@ static void ServeFile(HttpListenerContext ctx, string path, string type)
     WriteBytes(ctx, 200, File.ReadAllText(path), type);
 }
 
-static void WritePage(HttpListenerContext ctx, string title, string body, int status)
+static void WritePage(HttpListenerContext ctx, string title, string body, int status, bool scripts = false)
 {
-    var html = "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>" + WebUtility.HtmlEncode(title) + "</title><link rel=\"stylesheet\" href=\"/styles.css\"></head><body>" + body + "</body></html>";
+    var tags = scripts ? "<script src=\"/pep.js\"></script>" : "";
+    var html = "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>" + WebUtility.HtmlEncode(title) + "</title><link rel=\"stylesheet\" href=\"/styles.css\"></head><body>" + body + tags + "</body></html>";
     WriteBytes(ctx, status, html, "text/html; charset=utf-8");
+}
+
+static string SiteNav() =>
+    "<nav class=\"site-nav\" aria-label=\"Demo pages\"><a href=\"/\">Demo home</a><a href=\"/attribute-protected\">Attribute-protected</a><a href=\"/orders/42\">Order 42</a></nav>";
+
+static string DisplayName(SamlLogin login)
+{
+    var name = login.Username();
+    return string.IsNullOrEmpty(name) ? login.NameId : name;
+}
+
+bool HasPep()
+{
+    var file = ReadFile();
+    return file.TryGetValue("pep", out var pep) && pep is Dictionary<string, object?>;
+}
+
+Dictionary<string, object?> PepStatusMap()
+{
+    if (!HasPep()) return new Dictionary<string, object?>();
+    try
+    {
+        var sp = Provider();
+        if (sp.Pep == null)
+            return new Dictionary<string, object?> { ["running"] = false, ["lastError"] = "no pep section is configured" };
+        return EmbeddedPep.StatusMap(sp.Pep);
+    }
+    catch (Exception ex)
+    {
+        return new Dictionary<string, object?> { ["running"] = false, ["lastError"] = ex.Message };
+    }
+}
+
+string PepFragment()
+{
+    var state = PepStatusMap();
+    var rows = new StringBuilder();
+    foreach (var key in new[]
+    {
+        "name", "mode", "application", "registered", "running", "holdsPolicy",
+        "policyCount", "syncToken", "eventStream", "eventsReceived", "decisions", "lastError",
+    })
+    {
+        state.TryGetValue(key, out var value);
+        rows.Append("<tr><th>").Append(WebUtility.HtmlEncode(key)).Append("</th><td>")
+            .Append(WebUtility.HtmlEncode(value == null ? "" : Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture)))
+            .Append("</td></tr>");
+    }
+    return "<details class=\"pane card\" id=\"pep-state\" open><summary><h2>Policy enforcement</h2></summary><table class=\"facts\">" + rows + "</table></details>";
+}
+
+void PepStatus(HttpListenerContext ctx, bool fragment)
+{
+    if (CurrentSession(ctx.Request) == null)
+    {
+        if (fragment) WriteBytes(ctx, 401, "Sign in first", "text/plain; charset=utf-8");
+        else
+        {
+            ctx.Response.AppendHeader("cache-control", "no-store");
+            WriteBytes(ctx, 401, "{\"signedIn\":false}", "application/json");
+        }
+        return;
+    }
+    if (fragment)
+    {
+        WriteBytes(ctx, 200, PepFragment(), "text/html; charset=utf-8");
+        return;
+    }
+    ctx.Response.AppendHeader("cache-control", "no-store");
+    WriteBytes(ctx, 200, JsonMaps.Stringify(new Dictionary<string, object?> { ["pep"] = PepStatusMap() }), "application/json");
+}
+
+void Protected(HttpListenerContext ctx, string action, string resourceType, string resourceId)
+{
+    var current = CurrentSession(ctx.Request);
+    if (current == null)
+    {
+        WritePage(ctx, "Sign in first", "<h1>Sign in first</h1><p><a class=\"button primary\" href=\"/login\">Sign in</a></p>", 401);
+        return;
+    }
+    Decision decision;
+    try
+    {
+        ServiceProvider sp;
+        try { sp = Provider(); }
+        catch
+        {
+            WritePage(ctx, "Not allowed", SiteNav() + "<h1>Not allowed</h1><p class=\"problem\">No decision could be asked for: the service provider is not configured</p>", 403, true);
+            return;
+        }
+        if (sp.Pep == null) decision = Decision.Unavailable("no pep section is configured");
+        else
+        {
+            var access = Access.Of(action, resourceType, resourceId);
+            var sid = CookieValue(ctx.Request, "sid");
+            decision = receiver != null
+                ? sp.DecideSession(receiver.SessionIndex, sid, current.Login, access)
+                : sp.Decide(current.Login, access);
+        }
+    }
+    catch (Exception ex)
+    {
+        decision = Decision.Unavailable(ex.Message);
+    }
+    var (title, body) = DecisionBody(action, resourceType, resourceId, decision);
+    WritePage(ctx, title, SiteNav() + body, decision.HttpStatus, true);
+}
+
+static (string Title, string Body) DecisionBody(string action, string resourceType, string resourceId, Decision decision)
+{
+    var kind = decision.Kind.ToString().ToUpperInvariant();
+    var why = WebUtility.HtmlEncode(decision.Why);
+    if (resourceType == "attribute-protected")
+    {
+        var note = "<p><small>The policy permits read on attribute-protected when attr1 is abc123. The PEP asked the PIP; the value is not in the assertion.</small></p>";
+        if (kind == "PERMIT")
+            return ("Attribute-protected", "<h1>Allowed</h1><p class=\"notice\">The PEP permitted it: your <code>attr1</code> is <code>abc123</code>.</p>" + note);
+        if (kind == "DENY")
+            return ("Forbidden", "<h1>Not allowed</h1><p class=\"problem\">The PEP denied it: " + why + "</p>" + note);
+        return ("Forbidden", "<h1>No decision</h1><p class=\"problem\">The PEP could not decide: " + why + "</p>");
+    }
+    var extra = "";
+    if (decision.Obligations.Count > 0)
+    {
+        var names = string.Join(", ", decision.Obligations.Select(item => WebUtility.HtmlEncode(item.Kind.Length > 0 ? item.Kind : item.Id)));
+        extra = "<p><small>Obligations: " + names + "</small></p>";
+    }
+    var actionHtml = WebUtility.HtmlEncode(action);
+    var idHtml = WebUtility.HtmlEncode(resourceId);
+    if (kind == "PERMIT")
+        return ("Order " + resourceId, "<h1>Order " + idHtml + "</h1><p>The PEP permitted <code>" + actionHtml + "</code>.</p>" + extra);
+    if (kind == "DENY")
+        return ("Forbidden", "<h1>Not allowed</h1><p class=\"problem\">The PEP denied <code>" + actionHtml + "</code> on order " + idHtml + ": " + why + "</p>");
+    return ("Forbidden", "<h1>No decision</h1><p class=\"problem\">The PEP could not decide.</p>");
 }
 
 static void WriteBytes(HttpListenerContext ctx, int status, string body, string type)
