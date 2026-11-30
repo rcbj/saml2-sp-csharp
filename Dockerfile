@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: MIT
 # `docker build --target test` runs the suite in this image.
 # The demo image below does not run it.
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS test
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS test
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1
 ENV DOTNET_NOLOGO=1
 RUN apt-get update && apt-get install -y --no-install-recommends python3 openssl git ca-certificates \
@@ -20,7 +20,7 @@ RUN dotnet test --nologo -p:IyaPep=true \
  && dotnet test --nologo \
  && python3 -m unittest discover -s scripts -p 'test_*.py' -v
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1
 ENV DOTNET_NOLOGO=1
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
