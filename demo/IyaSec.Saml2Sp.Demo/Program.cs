@@ -384,6 +384,9 @@ void Route(HttpListenerContext ctx)
         case "/logout" when ctx.Request.HttpMethod == "POST":
             Logout(ctx);
             return;
+        case "/signals/verify" when ctx.Request.HttpMethod == "POST":
+            VerifySignals(ctx);
+            return;
         case "/" when ctx.Request.HttpMethod == "GET":
             Page(ctx);
             return;
@@ -423,22 +426,109 @@ void Page(HttpListenerContext ctx)
     var current = CurrentSession(ctx.Request);
     var body = "<h1>SAML service provider</h1>";
     if (problem.Length > 0 && current == null) body += "<p class=\"problem\">" + WebUtility.HtmlEncode(problem) + "</p>";
-    body += "<p>Shared Signals: " + WebUtility.HtmlEncode(receiverState) + "</p>";
     var scripts = false;
     if (current != null)
     {
         var name = DisplayName(current.Login);
-        body = SiteNav() + body;
-        body += "<p>Signed in as <strong>" + WebUtility.HtmlEncode(name) + "</strong> (" + WebUtility.HtmlEncode(current.Login.Binding) + ").</p>";
-        body += "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Log out</button></form>";
-        if (HasPep())
+        var tab = TabOf(ctx.Request.QueryString["tab"] ?? "");
+        List<(string Type, string Jti)> seen;
+        lock (sessionsGate) seen = events.ToList();
+        var identity = "<p>Shared Signals: " + WebUtility.HtmlEncode(receiverState) + "</p>"
+            + "<p>Signed in as <strong>" + WebUtility.HtmlEncode(name) + "</strong> (" + WebUtility.HtmlEncode(current.Login.Binding) + ").</p>"
+            + "<form method=\"post\" action=\"/logout\"><button type=\"submit\">Log out</button></form>";
+        var panel = tab switch
         {
-            body += "<div id=\"pep-panel\">" + PepFragment() + "</div>";
-            scripts = true;
+            "events" => EventsPanel(ctx.Request.QueryString["verify"] ?? "", seen),
+            "pep" => PolicyPanel(),
+            _ => identity,
+        };
+        body = SiteNav() + body + SectionTabs(tab, seen.Count)
+            + "<div role=\"tabpanel\" id=\"panel\" data-tab=\"" + tab + "\">" + panel + "</div>";
+        scripts = HasPep();
+    }
+    else
+    {
+        body += "<p>Shared Signals: " + WebUtility.HtmlEncode(receiverState) + "</p>";
+        if (problem.Length == 0) body += "<p><a href=\"/login\">Sign in</a></p>";
+    }
+    WritePage(ctx, "saml2-sp", body, 200, scripts);
+}
+
+static string TabOf(string asked) => asked is "events" or "pep" ? asked : "identity";
+
+static string SectionTabs(string active, int count)
+{
+    var shown = count == 0 ? "" : count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    var eventsLabel = "CAEP &amp; RISC events <span class=\"count\" id=\"signal-count\">" + shown + "</span>";
+    return "<nav class=\"page-tabs\" role=\"tablist\" aria-label=\"Sections\">"
+        + TabLink("identity", "Identity", active)
+        + TabLink("events", eventsLabel, active)
+        + TabLink("pep", "Policy enforcement", active)
+        + "</nav>";
+}
+
+static string TabLink(string id, string label, string active)
+{
+    var selected = id == active ? "true" : "false";
+    return "<a class=\"page-tab\" role=\"tab\" href=\"/?tab=" + id + "\" aria-selected=\"" + selected + "\">" + label + "</a>";
+}
+
+string EventsPanel(string verify, List<(string Type, string Jti)> items)
+{
+    var notice = verify switch
+    {
+        "sent" => "<p class=\"notice\">A verification event was requested; it appears below when the transmitter sends it.</p>",
+        "refused" => "<p class=\"problem\">The transmitter refused the verification request.</p>",
+        _ => "",
+    };
+    var list = "";
+    for (var i = items.Count - 1; i >= 0; i--)
+    {
+        var jti = items[i].Jti.Length == 0 ? "" : "<p><small>jti " + WebUtility.HtmlEncode(items[i].Jti) + "</small></p>";
+        list += "<li class=\"log-item\"><p>" + WebUtility.HtmlEncode(items[i].Type) + "</p>" + jti + "</li>";
+    }
+    if (list.Length == 0) list = "<li class=\"empty\">No CAEP or RISC event yet.</li>";
+    return notice + "<p><small>Shared Signals: " + WebUtility.HtmlEncode(receiverState) + "</small></p>"
+        + "<form id=\"verify-form\" method=\"post\" action=\"/signals/verify\"><button type=\"submit\">Request verification event</button></form>"
+        + "<ul class=\"log\" id=\"log\">" + list + "</ul>";
+}
+
+void VerifySignals(HttpListenerContext ctx)
+{
+    if (CurrentSession(ctx.Request) == null)
+    {
+        ctx.Response.StatusCode = 303;
+        ctx.Response.Headers.Add("Location", "/");
+        ctx.Response.Headers.Add("cache-control", "no-store");
+        ctx.Response.Close();
+        return;
+    }
+    var outcome = "refused";
+    var current = receiver;
+    if (current != null)
+    {
+        try
+        {
+            current.Verify("demo-" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString(System.Globalization.CultureInfo.InvariantCulture));
+            outcome = "sent";
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine("ssf: verification request refused: " + ex.Message);
         }
     }
-    else if (problem.Length == 0) body += "<p><a href=\"/login\">Sign in</a></p>";
-    WritePage(ctx, "saml2-sp", body, 200, scripts);
+    ctx.Response.StatusCode = 303;
+    ctx.Response.Headers.Add("Location", "/?tab=events&verify=" + outcome);
+    ctx.Response.Headers.Add("cache-control", "no-store");
+    ctx.Response.Close();
+}
+
+// The policy tab keeps the status fragment the home page used to draw on its own.
+string PolicyPanel()
+{
+    if (!HasPep())
+        return "<h2>Policy enforcement</h2><p>No policy enforcement point is configured.</p>";
+    return "<div id=\"pep-panel\">" + PepFragment() + "</div>";
 }
 
 void Login(HttpListenerContext ctx)
