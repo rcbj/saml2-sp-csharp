@@ -17,7 +17,7 @@ namespace IyaSec.Saml2Sp.Tests;
 
 /// <summary>
 /// The demo process, an unsolicited assertion, and the local policy.
-/// The subject id is the NameID. Status reports decisions and no allowed/refused split.
+/// The subject id is the NameID. Denied on the policy tab is the refused counter.
 /// </summary>
 public class DemoFlowTests
 {
@@ -50,7 +50,7 @@ public class DemoFlowTests
         var events = await demo.Send("GET", "/?tab=events", allowed);
         Assert.Contains("Request verification event", events.Body);
         Assert.Equal(0, LogItems(events.Body));
-        await AssertDecisions(demo, allowed, 0);
+        await AssertCounts(demo, allowed, 0, 0, 0);
 
         var posted = await demo.Send("POST", "/signals/verify", allowed);
         Assert.Equal(303, posted.Status);
@@ -70,7 +70,7 @@ public class DemoFlowTests
         Assert.Equal(403, write.Status);
         Assert.Contains("<h1>Not allowed</h1>", write.Body);
         Assert.Contains("The PEP denied <code>write</code> on order 42", write.Body);
-        await AssertDecisions(demo, allowed, 3);
+        await AssertCounts(demo, allowed, 3, 2, 1);
 
         var denied = new Dictionary<string, string>(StringComparer.Ordinal);
         var deniedAcs = await demo.Send("POST", "/saml/acs", denied, AcsForm(DeniedUser));
@@ -78,7 +78,7 @@ public class DemoFlowTests
         var deniedHome = await demo.Send("GET", "/", denied);
         Assert.Equal(200, deniedHome.Status);
         Assert.Contains(">Policy enforcement</a>", deniedHome.Body);
-        await AssertDecisions(demo, denied, 3);
+        await AssertCounts(demo, denied, 3, 2, 1);
 
         var deniedAttribute = await demo.Send("GET", "/attribute-protected", denied);
         Assert.Equal(403, deniedAttribute.Status);
@@ -90,7 +90,7 @@ public class DemoFlowTests
         var deniedWrite = await demo.Send("POST", "/orders/42", denied);
         Assert.Equal(403, deniedWrite.Status);
         Assert.Contains("<h1>Not allowed</h1>", deniedWrite.Body);
-        await AssertDecisions(demo, denied, 6);
+        await AssertCounts(demo, denied, 6, 3, 3);
     }
 
     static string AcsForm(string user)
@@ -108,13 +108,24 @@ public class DemoFlowTests
         Assert.Contains(">Policy enforcement</a>", html);
     }
 
-    static async Task AssertDecisions(DemoHost demo, Dictionary<string, string> jar, int decisions)
+    static async Task AssertCounts(DemoHost demo, Dictionary<string, string> jar, int decisions, int allowed, int refused)
     {
         var live = await demo.Send("GET", "/live-status", jar);
         using (var doc = JsonDocument.Parse(live.Body))
-            Assert.Equal(decisions, Number(doc.RootElement.GetProperty("pep").GetProperty("decisions")));
+        {
+            var pep = doc.RootElement.GetProperty("pep");
+            Assert.Equal(decisions, Number(pep.GetProperty("decisions")));
+            Assert.Equal(allowed, Number(pep.GetProperty("allowed")));
+            Assert.Equal(refused, Number(pep.GetProperty("refused")));
+        }
         var page = await demo.Send("GET", "/?tab=pep", jar);
-        Assert.Contains("<th>decisions</th><td>" + decisions + "</td>", page.Body);
+        Assert.Contains("<th>Decisions</th><td>" + decisions + "</td>", page.Body);
+        Assert.Contains("<th>Allowed</th><td>" + allowed + "</td>", page.Body);
+        Assert.Contains("<th>Denied</th><td>" + refused + "</td>", page.Body);
+        Assert.Contains("id=\"pep-decisions\"", page.Body);
+        Assert.Contains("id=\"pep-cached-policy\"", page.Body);
+        Assert.Contains("id=\"pep-the-pep\"", page.Body);
+        Assert.Contains("id=\"pep-control-plane\"", page.Body);
     }
 
     static async Task Ready(DemoHost demo)

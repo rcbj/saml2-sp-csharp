@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Iya CyberSecurity Solutions, LLC
 // SPDX-License-Identifier: MIT
 
+using System.Globalization;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -767,22 +768,119 @@ Dictionary<string, object?> PepStatusMap()
 #endif
 }
 
-string PepFragment()
+string PepFragment() => "<h2>Policy enforcement</h2>" + PepPanes(PepStatusMap());
+
+static string PepPanes(IReadOnlyDictionary<string, object?> status)
 {
-    var state = PepStatusMap();
-    var rows = new StringBuilder();
-    foreach (var key in new[]
+    var local = PepField(status, "mode") as string == "local";
+    var decisions = new StringBuilder();
+    decisions.Append(PepFact("Decisions", PepText(PepField(status, "decisions"))));
+    decisions.Append(PepFact("Allowed", PepText(PepField(status, "allowed"))));
+    decisions.Append(PepFact("Denied", PepText(PepField(status, "refused"))));
+    decisions.Append(PepFact("Unavailable (no decision; refused)", PepText(PepField(status, "unavailable"))));
+    decisions.Append(PepFact("Stopped by an obligation", PepText(PepField(status, "undischargeable"))));
+    decisions.Append(PepFact("Mean time per decision", PepMicros(PepField(status, "meanDecisionMicros"))));
+    decisions.Append(PepFact("Slowest decision", PepMicros(PepField(status, "maxDecisionMicros"))));
+    if (!local)
+        decisions.Append(PepFact("Permit cache", PepText(PepField(status, "permitCacheEntries")) + " held, " + PepText(PepField(status, "permitCacheHits")) + " answered from it"));
+    var policy = new StringBuilder();
+    policy.Append(PepFact("Policies held", local ? PepText(PepField(status, "policyCount")) : "\u2014 (central mode: iya-sts decides)"));
+    policy.Append(PepFact("Last policy update", PepAgo(PepField(status, "sincePolicyUpdateMs"))));
+    policy.Append(PepFact("Last pull (changed or not)", PepAgo(PepField(status, "sinceLastPullMs"))));
+    policy.Append(PepFact("Next scheduled pull", PepAhead(PepField(status, "untilNextPullMs"))));
+    policy.Append(PepFact("Pulls", PepText(PepField(status, "pulls")) + " (" + PepText(PepField(status, "pullsChanged")) + " brought changes, " + PepText(PepField(status, "pullFailures")) + " failed)"));
+    policy.Append(PepFact("Policy-change events", PepText(PepField(status, "eventsReceived")) + " acted on, " + PepText(PepField(status, "eventsIgnored")) + " for another PEP; last " + PepAgo(PepField(status, "sinceLastEventMs"))));
+    policy.Append(PepFact("Catalogue claims sent", PepText(PepField(status, "catalogueSubjectProperties"))));
+    if (local) policy.Append(PepFact("Policy set version", PepText(PepField(status, "syncToken"))));
+    policy.Append(PepFact("Catalogue version", PepText(PepField(status, "catalogueToken"))));
+    var up = PepAhead(PepField(status, "uptimeMs"));
+    if (up.StartsWith("in ", StringComparison.Ordinal)) up = up[3..];
+    var who = new StringBuilder();
+    who.Append(PepFact("Name", PepText(PepField(status, "name"))));
+    who.Append(PepFact("Mode", PepText(PepField(status, "mode"))));
+    who.Append(PepFact("Application", PepText(PepField(status, "application"))));
+    who.Append(PepFact("iya-sts", PepText(PepField(status, "pdpUrl"))));
+    who.Append(PepFact("Registered", PepText(PepField(status, "registered"))));
+    who.Append(PepFact("Running", PepText(PepField(status, "running")) + " (up " + up + ")"));
+    who.Append(PepFact("Policy-change events on the stream", PepText(PepField(status, "eventStream"))));
+    who.Append(PepFact("Protocol version", PepText(PepField(status, "protocolVersion"))));
+    who.Append(PepFact("Key thumbprint", PepText(PepField(status, "keyThumbprint"))));
+    var control = new StringBuilder();
+    control.Append(PepFact("Heartbeats", PepText(PepField(status, "heartbeats")) + " (" + PepText(PepField(status, "heartbeatFailures")) + " failed)"));
+    control.Append(PepFact("Last heartbeat", PepAgo(PepField(status, "sinceLastHeartbeatMs"))));
+    control.Append(PepFact("Next heartbeat", PepAhead(PepField(status, "untilNextHeartbeatMs"))));
+    control.Append(PepFact("Registrations", PepText(PepField(status, "registrations"))));
+    control.Append(PepFact("Decision records", PepText(PepField(status, "recordsQueued")) + " queued, " + PepText(PepField(status, "recordsShipped")) + " sent, " + PepText(PepField(status, "recordsDropped")) + " dropped"));
+    var html = new StringBuilder();
+    if (PepField(status, "lastError") is string problem && problem.Length > 0)
+        html.Append("<details class=\"card pane\" id=\"pep-problems\" open><summary><h2>Problems</h2></summary><p class=\"problem\">").Append(WebUtility.HtmlEncode(problem)).Append("</p></details>");
+    html.Append(PepPane("pep-decisions", "Decisions", decisions.ToString()));
+    html.Append(PepPane("pep-cached-policy", "Cached policy", policy.ToString()));
+    html.Append(PepPane("pep-the-pep", "The PEP", who.ToString()));
+    html.Append(PepPane("pep-control-plane", "Control plane", control.ToString()));
+    return html.ToString();
+}
+
+static string PepPane(string id, string title, string rows) =>
+    "<details class=\"card pane\" id=\"" + id + "\" open><summary><h2>" + WebUtility.HtmlEncode(title) + "</h2></summary><table class=\"facts\">" + rows + "</table></details>";
+
+static string PepFact(string label, string value) =>
+    "<tr><th>" + WebUtility.HtmlEncode(label) + "</th><td>" + WebUtility.HtmlEncode(value) + "</td></tr>";
+
+static object? PepField(IReadOnlyDictionary<string, object?> status, string key) =>
+    status.TryGetValue(key, out var value) ? value : null;
+
+static string PepText(object? value)
+{
+    if (value == null) return "\u2014";
+    if (value is string text) return text.Length == 0 ? "\u2014" : text;
+    if (value is bool bit) return bit ? "yes" : "no";
+    return Convert.ToString(value, CultureInfo.InvariantCulture) ?? "\u2014";
+}
+
+static string PepAgo(object? value) => PepWhen(value, true);
+
+static string PepAhead(object? value) => PepWhen(value, false);
+
+static string PepWhen(object? value, bool ago)
+{
+    var ms = PepWhole(value);
+    if (ms == null) return "\u2014";
+    var seconds = ms.Value < 0 ? 0 : ms.Value / 1000;
+    if (seconds == 0) return ago ? "just now" : "now";
+    string text;
+    if (seconds < 120) text = seconds.ToString(CultureInfo.InvariantCulture) + " s";
+    else if (seconds < 7200) text = (seconds / 60).ToString(CultureInfo.InvariantCulture) + " min " + (seconds % 60).ToString(CultureInfo.InvariantCulture) + " s";
+    else text = (seconds / 3600).ToString(CultureInfo.InvariantCulture) + " h " + ((seconds % 3600) / 60).ToString(CultureInfo.InvariantCulture) + " min";
+    return ago ? text + " ago" : "in " + text;
+}
+
+static string PepMicros(object? value)
+{
+    var n = PepWhole(value);
+    if (n == null || n < 0) return "\u2014";
+    if (n >= 1000) return (n.Value / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + " ms";
+    return n.Value.ToString(CultureInfo.InvariantCulture) + " \u00B5s";
+}
+
+static long? PepWhole(object? value)
+{
+    switch (value)
     {
-        "name", "mode", "application", "registered", "running", "holdsPolicy",
-        "policyCount", "syncToken", "eventStream", "eventsReceived", "decisions", "lastError",
-    })
-    {
-        state.TryGetValue(key, out var value);
-        rows.Append("<tr><th>").Append(WebUtility.HtmlEncode(key)).Append("</th><td>")
-            .Append(WebUtility.HtmlEncode(value == null ? "" : Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture)))
-            .Append("</td></tr>");
+        case null:
+        case string:
+        case bool:
+            return null;
+        case int n:
+            return n;
+        case long n:
+            return n;
+        case uint n:
+            return n;
+        default:
+            try { return Convert.ToInt64(value, CultureInfo.InvariantCulture); }
+            catch (Exception) { return null; }
     }
-    return "<details class=\"pane card\" id=\"pep-state\" open><summary><h2>Policy enforcement</h2></summary><table class=\"facts\">" + rows + "</table></details>";
 }
 
 void PepStatus(HttpListenerContext ctx, bool fragment)
