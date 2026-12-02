@@ -6,21 +6,34 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS test
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1
 ENV DOTNET_NOLOGO=1
-RUN apt-get update && apt-get install -y --no-install-recommends python3 openssl \
+RUN apt-get update && apt-get install -y --no-install-recommends python3 openssl git ca-certificates \
  && rm -rf /var/lib/apt/lists/*
+# IyaSec.IyaPep is packed here from the commit iya-pep.commit names (scripts/pack_iya_pep.sh). A missing
+# package fails this build. The suite runs twice: with the embedded PEP (-p:IyaPep=true), where the PEP
+# tests run and none skips, and then without it, where a pep section must be refused.
+COPY iya-pep.commit scripts/pack_iya_pep.sh /pep/
+RUN sh /pep/pack_iya_pep.sh /pep/iya-pep.commit /nupkg
 WORKDIR /src
 COPY . .
-RUN dotnet test --nologo
+RUN dotnet test --nologo -p:IyaPep=true \
+ && find . -type d \( -name bin -o -name obj \) -prune -exec rm -rf {} + \
+ && dotnet test --nologo \
+ && python3 -m unittest discover -s scripts -p 'test_*.py' -v
 
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1
 ENV DOTNET_NOLOGO=1
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY iya-pep.commit scripts/pack_iya_pep.sh /pep/
+RUN sh /pep/pack_iya_pep.sh /pep/iya-pep.commit /nupkg
 WORKDIR /src
+COPY nuget.config Directory.Build.props ./
 COPY src src
 COPY cli cli
 COPY demo/IyaSec.Saml2Sp.Demo demo/IyaSec.Saml2Sp.Demo
-RUN dotnet publish cli/IyaSec.Saml2Sp.Cli.csproj -c Release -o /opt/cli --nologo \
- && dotnet publish demo/IyaSec.Saml2Sp.Demo/IyaSec.Saml2Sp.Demo.csproj -c Release -o /opt/demo --nologo
+RUN dotnet publish cli/IyaSec.Saml2Sp.Cli.csproj -c Release -o /opt/cli --nologo -p:IyaPep=true \
+ && dotnet publish demo/IyaSec.Saml2Sp.Demo/IyaSec.Saml2Sp.Demo.csproj -c Release -o /opt/demo --nologo -p:IyaPep=true
 
 # python3 and openssl run scripts/configure_iya_sts.py (the install script) in this image,
 # next to the saml2-sp command it calls: the .NET SDK never runs on the host.
@@ -43,6 +56,7 @@ WORKDIR /app
 # build still succeeds. Keys, metadata and passwords never enter the image.
 COPY demo demo
 COPY scripts scripts
+COPY src/authzen src/authzen
 COPY LICENSE README.md VERSION ./
 ENV PORT=3000
 EXPOSE 3000

@@ -28,6 +28,26 @@ public sealed class SamlLogin
     public bool Encrypted { get; init; }
     public string ResponseId { get; init; } = "";
     public string AssertionId { get; init; } = "";
+
+    static readonly string[] UsernameAttributes =
+    {
+        "username",
+        "preferred_username",
+        "urn:oid:0.9.2342.19200300.100.1.1",
+        "uid",
+        "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name",
+    };
+
+    public string? Username()
+    {
+        foreach (var name in UsernameAttributes)
+        {
+            if (!Attributes.TryGetValue(name, out var values)) continue;
+            foreach (var value in values)
+                if (!string.IsNullOrEmpty(value)) return value;
+        }
+        return null;
+    }
 }
 
 static class ResponseValidator
@@ -54,7 +74,7 @@ static class ResponseValidator
         public bool WantAssertionsSigned { get; init; } = true;
         public bool WantAssertionsEncrypted { get; init; }
         public bool AllowUnsolicited { get; init; }
-        public MemoryReplayCache Replay { get; init; } = null!;
+        public IReplayCache Replay { get; init; } = null!;
         public IReadOnlyList<string> ExpectedRequestIds { get; init; } = Array.Empty<string>();
         public DateTimeOffset Now { get; init; }
     }

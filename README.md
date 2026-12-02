@@ -20,17 +20,23 @@ The package is `IyaSec.Saml2Sp` and the namespace is `IyaSec.Saml`. `saml.json` 
 
 `Login` returns a redirect URL or `PostFormHtml` fields. `Acs` accepts a POST body as a string or a map. Artifact resolution is a signed SOAP `ArtifactResolve`. HTTP-Redirect query signatures use RSA-SHA256 (`http://www.w3.org/2001/04/xmldsig-more#rsa-sha256`). Success is `urn:oasis:names:tc:SAML:2.0:status:Success`.
 
+A `pep` object turns on the embedded Remote PEP (`IyaSec.IyaPep` 0.1.0). The application name is the service provider's entityID. `pdpUrl` defaults to the identity provider's entityID. `Decide` does not throw, and only a Permit is HTTP 200; every PEP failure is 403. `ssf.clientCertificate` and `ssf.clientKey` are the receiver's own TLS client identity (both or neither). [docs/remote-pep.md](docs/remote-pep.md) is the whole of it.
+
+**The PEP is optional, as the Rust crate's `pep` feature.** A plain `dotnet build` has none, needs no package that nuget.org lacks, and refuses a `pep` section when the configuration is read (`ConfigFile.PepNotBuilt`). `-p:IyaPep=true` builds it in. `IyaSec.IyaPep` is pinned to the `iya-pep-csharp` commit in `iya-pep.commit`, never a branch. `scripts/pack_iya_pep.sh iya-pep.commit /nupkg` packs it into `/nupkg`, and `nuget.config` lets that package come only from there. The test image, the demo image and `publish.yml` all build this way. The released `IyaSec.Saml2Sp` package is built with the PEP and carries `IyaSec.IyaPep.dll` itself rather than depending on a package no feed serves. Without the PEP, `ServiceProvider.Pep`, `Decide`, `DecideSession` and `SignalsReceiver.UsePep` do not exist, and `saml2-sp authzen-phase` refuses.
+
 ```sh
 docker compose build
 docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$PWD/demo:/app/demo" \
   saml2-sp-csharp-demo \
-  saml2-sp generate-keys --config demo/saml.json
+  saml2-sp generate-keys --config demo/saml.json --cn "saml2-sp-csharp demo SP"
 docker run --rm --user "$(id -u):$(id -g)" \
   -v "$PWD/demo:/app/demo" \
   saml2-sp-csharp-demo \
   saml2-sp metadata --config demo/saml.json
 ```
+
+`generate-keys` names the certificate `CN=<--cn, default 'saml2-sp service provider'>, O=saml2-sp`, with the entityID (`--entity-id`, else the configuration's `entityId`) as a subjectAltName URI: never a bare host such as `CN=localhost`. The install script names the demo's `CN=saml2-sp-csharp demo SP`. `python3 scripts/configure_iya_sts.py --new-sp-keys` replaces an existing key pair with one under that name and registers the new metadata. It keeps the old certificate's fingerprint in `generated/retired-sp-certificates.txt`, so its trust anchor and stored copy are taken off iya-sts.
 
 ## Shared Signals
 
@@ -47,13 +53,26 @@ receiver.Stop();
 
 The receiver discovers the transmitter, keeps one poll stream (`urn:ietf:rfc:8936`), and verifies each Security Event Token against the published JWKS. `Stop` waits until a poll already running has finished. By default a session ends on `session-revoked`, `account-disabled`, `account-purged`, `credential-compromise`, and `sessions-revoked`.
 
+## Thread safety
+
+Build **one `ServiceProvider` and one `SignalsReceiver` per process** and share them across every request thread. Each user's state (the pending request ids, the login) belongs in that user's own session, never in a shared field.
+
+| Object | Shared across threads? | |
+|---|---|---|
+| `ServiceProvider` | Yes | `Login`, `Acs`, `AcsAsync`, `Metadata`, `RefreshMetadata` and `Decide` may run at once. An assertion is accepted once, whichever thread presents it. |
+| `IReplayCache` / `MemoryReplayCache` | Yes | `MemoryReplayCache` is per process. Several processes behind a load balancer pass their own `IReplayCache` over a shared store to `ServiceProvider.Create` or `FromFile`; its `CheckAndRecord` must be one atomic insert-if-absent. |
+| `MemorySessionIndex` | Yes | Every member takes one lock. |
+| `SignalsReceiver` | Yes | `Track`, `Untrack`, `On`, `PollOnce`, `Start` and `Stop` may run at once. Concurrent `Start` calls start one poll; a `Stop` during `Start` wins. |
+| The back channel | Yes | One `HttpClient` per trust setting, reused for every call, its connections recycled every two minutes. `Acs` (artifact binding) and `RefreshMetadata` block the calling thread for the exchange; `AcsAsync` and `RefreshMetadataAsync` do not. |
+| `SamlLogin`, `LoginRequest` | No | Values for one sign-in. |
+
 ## Tests
 
 ```bash
 docker build --target test .
 ```
 
-The suite runs in a container.
+The suite runs in a container. The image packs `IyaSec.IyaPep` from the commit `iya-pep.commit` names into `/nupkg`. It then runs the .NET suite with the PEP (`-p:IyaPep=true`), where the PEP tests do not skip, and again without it, where a `pep` section must be refused. Last come the install script's Python tests (`scripts/test_*.py`).
 
 Signatures and decryption are real (`System.Security.Cryptography.Xml` exclusive canonicalization, RSA, and AES-GCM). The stub identity provider is in the test project. Keys are generated in the test. The suite also covers the install script writing the whole trust chain where `idpCa` points and the library taking that file as its trust store, a forged leaf sent with the real CA certificates, the host-name check, and the generated password going to a `0600` file. No live iya-sts: that is `scripts/live_iya_sts.py`, below.
 
@@ -72,13 +91,15 @@ python3 scripts/live_iya_sts.py
 IYA_STS_IMAGE=iya-sts-live:main LIVE_STS_PORT=18526 LIVE_DEMO_PORT=18626 python3 scripts/live_iya_sts.py
 ```
 
-The defaults are 18526 for iya-sts and 18626 for the demo. Do not bind host ports 3000, 8081, or 18481 to 18495. The containers are `iya-sts-live-saml2-sp-csharp` and `saml2-sp-csharp-live-demo`, and the script removes both. Secrets reach `docker run` as `-e NAME`, never on the command line. A second run against an already-registered service provider needs a fresh iya-sts.
+The defaults are 18526 for iya-sts and 18626 for the demo. Do not bind host ports 3000, 8081, or 18481 to 18495. The containers are `iya-sts-live-saml2-sp-csharp` and `saml2-sp-csharp-live-demo`, and the script removes both. Secrets reach `docker run` as `-e NAME`, never on the command line. A second run against an already-registered service provider needs a fresh iya-sts. The demo mounts `ssf-client.key` and `ssf-client.crt` when the install script wrote them. `python3 scripts/live_iya_sts.py --pep` also checks `GET /attribute-protected` and `GET /orders/42` in central mode and then in local mode. `python3 scripts/live_authzen.py` (ports 18518 and 18618) and `python3 scripts/live_ui.py` (ports 18519 and 18619) are the AuthZEN table and the browser pass.
 
 iya-sts main may set the assertion SessionIndex to the assertion id. The CAEP session-revoked subject names the sign-on session, so the index finds nobody. The demo then ends its one session from the event handler (`Remember` in `demo/IyaSec.Saml2Sp.Demo/Program.cs`). That is demo code.
 
 [`.github/workflows/nightly.yml`](.github/workflows/nightly.yml) runs `docker build --target test .` and then the live script at 07:42 UTC (`42 7 * * *`), and on `workflow_dispatch`. Push and pull-request CI stays in `tests.yml`.
 
 ## Demo
+
+The signed-in home page has three tabs: **Identity**, **CAEP & RISC events** (**Request verification event**), and **Policy enforcement** (four panes: Decisions, Cached policy, The PEP, and Control plane). [docs/remote-pep.md](docs/remote-pep.md) describes them.
 
 `docker compose up --build`. `GET /healthz` is `200` with body `ok` and does not dial an identity provider. `GET /live-status` is described under Live sign-in. Pages: sign-in, `/login` (redirect or POST form), `/saml/acs`, and logout. Loopback entityID and assertion-consumer URLs follow `PORT` (default 3000). Other hosts stay as written. `PUBLIC_URL` or `--public-url` replaces the origin and keeps the path. The default `http://localhost:3000` is not an explicit public URL. `demo/saml.json` uses `file:` placeholders and omits `signals`. Do not commit `demo/generated/`.
 

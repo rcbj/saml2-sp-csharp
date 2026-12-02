@@ -36,14 +36,16 @@ public class ConfigureTests
             with_ssf.write_text(json.dumps({**raw, "ssf": {"transmitter": "https://localhost:8081"}}))
             files = mod.files_of(str(with_ssf))
             assert files.ssf_transmitter == "https://localhost:8081", files.ssf_transmitter
-            calls = mod.ssf_calls(files, "https://localhost:8081", "PEM")
+            calls = mod.ssf_calls(files, "https://localhost:8081")
             paths = [call["path"].replace("https://localhost:8081/admin-api", "") for call in calls]
-            assert paths == ["/applications/add", "/roles/add-member", "/tls/trust/add", "/applications/add-certificate"], paths
+            assert paths == ["/applications/add", "/roles/add-member"], paths
             assert calls[0]["body"] == {"application": "http://localhost:3000/saml/metadata", "attribute": "oauthAllowedScope", "value": "ssf.manage"}
             assert calls[1]["body"] == {"role": "SSF_MANAGE", "kind": "application", "member": "http://localhost:3000/saml/metadata"}
-            assert any(call["path"].endswith("/applications/add-certificate") for call in mod.plan_for(files, "https://localhost:8081", "", "x"))
+            planned = mod.plan_for(files, "https://localhost:8081", "", "x")
+            assert any(call["path"].endswith("/applications/issue-tls-client-certificate") for call in planned)
+            assert not any(call["path"].endswith("/applications/add-certificate") for call in planned)
             plain = mod.files_of(str(folder / "saml.json"))
-            assert not any(call["path"].endswith("/applications/add-certificate") for call in mod.plan_for(plain, "https://localhost:8081", "", "x"))
+            assert not any(call["path"].endswith("/applications/issue-tls-client-certificate") for call in mod.plan_for(plain, "https://localhost:8081", "", "x"))
             off = folder / "saml-signals-off.json"
             off.write_text(json.dumps({**raw, "signals": False, "ssf": {"transmitter": "https://localhost:8081"}}))
             files = mod.files_of(str(off))
@@ -51,7 +53,7 @@ public class ConfigureTests
             assert files.entity_id == "http://localhost:3000/saml/metadata"
             import re
             def re_path(path):
-                return re.search(r"/applications/add$|/roles/add-member|/tls/trust/add|/applications/add-certificate", path) is not None
+                return re.search(r"/applications/add$|/roles/add-member|/tls/trust/add|/applications/add-certificate|/applications/issue-tls-client-certificate|/tls/trust/remove|/applications/remove-certificate", path) is not None
             assert not any(re_path(call["path"]) for call in mod.plan_for(files, "https://localhost:8081", "", "x"))
             bare = folder / "saml-signals-off-no-tx.json"
             bare.write_text(json.dumps({**raw, "signals": False, "ssf": {}}))
