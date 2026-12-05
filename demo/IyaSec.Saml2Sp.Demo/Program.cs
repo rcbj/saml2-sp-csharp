@@ -28,6 +28,7 @@ ServiceProvider? spValue = null;
 Exception? spErr = null;
 var spReady = false;
 var spGate = new object();
+DateTime? ssfWaitDeadline = null;
 var sessions = new Dictionary<string, Held>();
 var sessionsGate = new object();
 // What GET /live-status reports: the accepted Shared Signals events (type and
@@ -204,8 +205,6 @@ bool SecureFrom(Dictionary<string, object?> overrides)
     if (!Uri.TryCreate(acs, UriKind.Absolute, out var parsed)) return true;
     return parsed.Scheme == "https" || parsed.Host is "localhost" or "127.0.0.1";
 }
-
-DateTime? ssfWaitDeadline;
 
 void WaitForSsfClientFiles()
 {
