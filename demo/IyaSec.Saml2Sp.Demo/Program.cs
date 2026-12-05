@@ -205,8 +205,52 @@ bool SecureFrom(Dictionary<string, object?> overrides)
     return parsed.Scheme == "https" || parsed.Host is "localhost" or "127.0.0.1";
 }
 
+DateTime? ssfWaitDeadline;
+
+void WaitForSsfClientFiles()
+{
+    Dictionary<string, object?> file;
+    try { file = ConfigFile.ParseObject(File.ReadAllText(configPath)); }
+    catch { return; }
+    if (file.TryGetValue("signals", out var signals) && signals is bool on && !on) return;
+    if (!file.TryGetValue("ssf", out var ssfRaw) || ssfRaw is not Dictionary<string, object?> ssf) return;
+    var paths = new List<string>();
+    foreach (var member in new[] { "clientKey", "clientCertificate" })
+    {
+        if (!ssf.TryGetValue(member, out var raw) || raw is not string value || value.Length == 0) continue;
+        var text = value.StartsWith("file:") ? value[5..] : value;
+        if (text.Length == 0 || text.Contains("-----BEGIN") || text.StartsWith("env:")) continue;
+        var rooted = Path.IsPathRooted(text) ? text : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(configPath) ?? "", text));
+        paths.Add(rooted);
+    }
+    if (paths.Count == 0) return;
+    if (ssfWaitDeadline == null)
+    {
+        var seconds = 30.0;
+        var env = Environment.GetEnvironmentVariable("SSF_CLIENT_WAIT_SECONDS");
+        if (!string.IsNullOrEmpty(env) && double.TryParse(env, out var parsed)) seconds = parsed;
+        if (double.IsNaN(seconds) || double.IsInfinity(seconds) || seconds < 0) seconds = 0;
+        ssfWaitDeadline = DateTime.UtcNow.AddSeconds(seconds);
+    }
+    foreach (var path in paths)
+    {
+        while (true)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                if (info.Exists && info.Length > 0) break;
+            }
+            catch { }
+            if (DateTime.UtcNow >= ssfWaitDeadline) return;
+            Thread.Sleep(200);
+        }
+    }
+}
+
 ServiceProvider Provider()
 {
+    WaitForSsfClientFiles();
     lock (spGate)
     {
         if (!spReady)

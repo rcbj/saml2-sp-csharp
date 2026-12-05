@@ -21,7 +21,8 @@ built again, which bakes that chain in (only the demo/ layer changes), and THEN
 the demo runs from it. Nothing here fetches the CA for the demo, rewrites
 idpCa, or mounts a CA into the demo container: only the key pair and the IdP
 metadata are mounted, file by file, and the receiver's ssf-client.key and
-ssf-client.crt when the install script wrote them. --pep (or LIVE_PEP=1) also
+ssf-client.crt once they are readable. The install script writes those after
+the application exists, and this script waits for them. --pep (or LIVE_PEP=1) also
 mounts the PEP key and checks both protected pages, a second user, local mode,
 and a policy change on the signal stream. This script reads the saved chain
 for its own HTTPS client.
@@ -850,6 +851,41 @@ def configure_demo(image, demo_dir, sts_origin, demo_origin, demo_port, username
         print(completed.stderr, file=sys.stderr, flush=True)
 
 
+def wait_until_readable(path, label, seconds=None):
+    """Poll until path is a non-empty file. SSF_CLIENT_WAIT_SECONDS overrides the bound; 0 checks once."""
+    if seconds is None:
+        seconds = float(os.environ.get("SSF_CLIENT_WAIT_SECONDS", "30"))
+    target = Path(path)
+    deadline = time.monotonic() + max(float(seconds), 0)
+    while True:
+        try:
+            if target.is_file() and target.stat().st_size > 0:
+                return
+        except OSError:
+            pass
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"{label} was not a readable file ({target})")
+        time.sleep(0.2)
+
+
+def wait_for_ssf_client_files(config):
+    """The realm writes the receiver's TLS client certificate after the application exists."""
+    raw = json.loads(Path(config).read_text(encoding="utf-8"))
+    if raw.get("signals") is False:
+        return
+    ssf = raw.get("ssf") if isinstance(raw.get("ssf"), dict) else {}
+    base = Path(config).parent
+    for member in ("clientKey", "clientCertificate"):
+        value = ssf.get(member)
+        if not isinstance(value, str) or not value:
+            continue
+        text = value[5:] if value.startswith("file:") else value
+        if "-----BEGIN" in text or text.startswith("env:"):
+            continue
+        path = Path(text) if Path(text).is_absolute() else (base / text)
+        wait_until_readable(path, f"ssf.{member}")
+
+
 def main():
     pep = "--pep" in sys.argv[1:] or os.environ.get("LIVE_PEP", "") in ("1", "true", "yes")
     write_xml = "--write-xml" in sys.argv[1:]
@@ -899,6 +935,7 @@ def main():
         chain_count = baked.stdout.count("BEGIN CERTIFICATE")
         print(f"the demo image carries the {chain_count}-certificate chain at /app/demo/generated/idp-ca.pem", flush=True)
         docker_rm(demo_name)
+        wait_for_ssf_client_files(demo_dir / "saml.json")
         mounts = []
         for name in ("sp.key", "sp.crt", "idp-metadata.xml", "ssf-client.key", "ssf-client.crt"):
             source = generated / name
@@ -975,6 +1012,7 @@ def main():
         result = {"ok": True, "subject": signed_in.get("subject"), "idpCaInImage": chain_count, "events": finished.get("events")}
         if pep:
             time.sleep(3)
+            wait_for_ssf_client_files(demo_dir / "saml.json")
             pair_mounts = []
             for name in ("sp.key", "sp.crt", "idp-metadata.xml", "ssf-client.key", "ssf-client.crt"):
                 source = generated / name
