@@ -157,6 +157,8 @@ static void WriteMetadata(Dictionary<string, string> parsed)
     if (configPath.Length == 0) throw new InvalidOperationException("metadata needs --config\n\n" + UsageText);
     var raw = ReadObject(configPath);
     raw.Remove("idpCa");
+    // The metadata is the SP key pair only. The SSF client certificate may not exist yet.
+    raw.Remove("ssf");
     if (parsed.TryGetValue("entity-id", out var entity) && entity.Length > 0) raw["entityId"] = entity;
     if (parsed.TryGetValue("acs-url", out var acs) && acs.Length > 0) raw["acsUrl"] = acs;
     var cfg = ConfigFile.ResolveConfig(raw, Path.GetDirectoryName(Abs(configPath)));

@@ -28,6 +28,7 @@ ServiceProvider? spValue = null;
 Exception? spErr = null;
 var spReady = false;
 var spGate = new object();
+DateTime? ssfWaitDeadline = null;
 var sessions = new Dictionary<string, Held>();
 var sessionsGate = new object();
 // What GET /live-status reports: the accepted Shared Signals events (type and
@@ -61,11 +62,10 @@ Console.WriteLine("saml2-sp demo on port " + port + ", configuration " + configP
 var stopped = new ManualResetEventSlim(false);
 using var term = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; Stop(); });
 using var intr = PosixSignalRegistration.Create(PosixSignal.SIGINT, ctx => { ctx.Cancel = true; Stop(); });
-// The service provider (and its Shared Signals receiver) is built once,
-// before the first request; a failure is kept and shown on the pages.
-try { Provider(); } catch (Exception ex) { Console.WriteLine("saml2-sp demo: the service provider could not be built: " + ex.Message); }
-// Each request is handled on the thread pool, so several users are served at
-// once; the shared state (sessions, events, the provider) is under its locks.
+// /healthz answers while the Shared Signals client certificate is still
+// being written. Building the provider waits for those files, so the accept
+// loop starts first. A request that needs the provider waits with it, and a
+// failure is kept and shown on the pages.
 var serve = Task.Run(() =>
 {
     while (listener.IsListening)
@@ -80,6 +80,7 @@ var serve = Task.Run(() =>
         }, null);
     }
 });
+try { Provider(); } catch (Exception ex) { Console.WriteLine("saml2-sp demo: the service provider could not be built: " + ex.Message); }
 stopped.Wait();
 receiver?.Stop();
 #if IYA_PEP
@@ -205,8 +206,50 @@ bool SecureFrom(Dictionary<string, object?> overrides)
     return parsed.Scheme == "https" || parsed.Host is "localhost" or "127.0.0.1";
 }
 
+void WaitForSsfClientFiles()
+{
+    Dictionary<string, object?> file;
+    try { file = ConfigFile.ParseObject(File.ReadAllText(configPath)); }
+    catch { return; }
+    if (file.TryGetValue("signals", out var signals) && signals is bool on && !on) return;
+    if (!file.TryGetValue("ssf", out var ssfRaw) || ssfRaw is not Dictionary<string, object?> ssf) return;
+    var paths = new List<string>();
+    foreach (var member in new[] { "clientKey", "clientCertificate" })
+    {
+        if (!ssf.TryGetValue(member, out var raw) || raw is not string value || value.Length == 0) continue;
+        var text = value.StartsWith("file:") ? value[5..] : value;
+        if (text.Length == 0 || text.Contains("-----BEGIN") || text.StartsWith("env:")) continue;
+        var rooted = Path.IsPathRooted(text) ? text : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(configPath) ?? "", text));
+        paths.Add(rooted);
+    }
+    if (paths.Count == 0) return;
+    if (ssfWaitDeadline == null)
+    {
+        var seconds = 30.0;
+        var env = Environment.GetEnvironmentVariable("SSF_CLIENT_WAIT_SECONDS");
+        if (!string.IsNullOrEmpty(env) && double.TryParse(env, out var parsed)) seconds = parsed;
+        if (double.IsNaN(seconds) || double.IsInfinity(seconds) || seconds < 0) seconds = 0;
+        ssfWaitDeadline = DateTime.UtcNow.AddSeconds(seconds);
+    }
+    foreach (var path in paths)
+    {
+        while (true)
+        {
+            try
+            {
+                var info = new FileInfo(path);
+                if (info.Exists && info.Length > 0) break;
+            }
+            catch { }
+            if (DateTime.UtcNow >= ssfWaitDeadline) return;
+            Thread.Sleep(200);
+        }
+    }
+}
+
 ServiceProvider Provider()
 {
+    WaitForSsfClientFiles();
     lock (spGate)
     {
         if (!spReady)
