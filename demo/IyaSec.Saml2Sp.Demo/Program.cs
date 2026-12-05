@@ -62,11 +62,10 @@ Console.WriteLine("saml2-sp demo on port " + port + ", configuration " + configP
 var stopped = new ManualResetEventSlim(false);
 using var term = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; Stop(); });
 using var intr = PosixSignalRegistration.Create(PosixSignal.SIGINT, ctx => { ctx.Cancel = true; Stop(); });
-// The service provider (and its Shared Signals receiver) is built once,
-// before the first request; a failure is kept and shown on the pages.
-try { Provider(); } catch (Exception ex) { Console.WriteLine("saml2-sp demo: the service provider could not be built: " + ex.Message); }
-// Each request is handled on the thread pool, so several users are served at
-// once; the shared state (sessions, events, the provider) is under its locks.
+// /healthz answers while the Shared Signals client certificate is still
+// being written. Building the provider waits for those files, so the accept
+// loop starts first. A request that needs the provider waits with it, and a
+// failure is kept and shown on the pages.
 var serve = Task.Run(() =>
 {
     while (listener.IsListening)
@@ -81,6 +80,7 @@ var serve = Task.Run(() =>
         }, null);
     }
 });
+try { Provider(); } catch (Exception ex) { Console.WriteLine("saml2-sp demo: the service provider could not be built: " + ex.Message); }
 stopped.Wait();
 receiver?.Stop();
 #if IYA_PEP
