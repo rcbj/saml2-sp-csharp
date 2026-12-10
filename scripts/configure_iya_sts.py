@@ -49,13 +49,13 @@ ENCRYPTION = {
 MULTIPLE_ACCOUNTS = {"key": "authn.multipleAccounts", "value": True}
 SSF_CLIENT_KEY = "generated/ssf-client.key"
 SSF_CLIENT_CERT = "generated/ssf-client.crt"
-SSF_CLIENT_LABEL = "saml2-sp demo SSF"
+SSF_CLIENT_LABEL = "saml2-sp-csharp demo SSF"
 RETIRED_SP_CERTS = "generated/retired-sp-certificates.txt"
 # The subject generate-keys gives the demo's SP key pair: CN=<this>, O=saml2-sp, and
 # the entityID as a subjectAltName URI (Keys.ServiceProviderSubject). Never CN=localhost.
 SP_CERT_CN = "saml2-sp-csharp demo SP"
 PEP_MODES = ("central", "local")
-PEP_NAME = "pep-saml-demo"
+PEP_NAME = "pep-saml2-sp-csharp-demo"
 PEP_KEY = "generated/pep-key.pem"
 PEP_GROUP = "remote-peps"
 PEP_EVENT = "urn:iya:sts:secevent:event-type:pep-policies-changed"
@@ -117,7 +117,7 @@ def usage() -> str:
   --pep           local or central (local when the flag is bare). A PEP account, a key of its own,
                   and the demo's policy on the application. GET /orders/42 needs an AuthnContextClassRef;
                   GET /attribute-protected needs attr1=abc123.
-  --pep-name      The PEP account name (default: pep-saml-demo). Its certificate CN is that name.
+  --pep-name      The PEP account name (default: pep-saml2-sp-csharp-demo). Its certificate CN is that name.
   --new-sp-keys   Replace the SP key pair (signing and encryption) with a new one named
                   CN=saml2-sp-csharp demo SP, O=saml2-sp, URI:<entityID>, and register the new
                   metadata. The old certificate's fingerprint is kept in
@@ -350,7 +350,7 @@ def idp_metadata_url(base: str, entity_id: str) -> str:
 def plan_for(files: DemoFiles, base: str, test_user: str, sp_metadata_xml: str) -> list[dict]:
     calls = [
         {"method": "POST", "path": f"{base}/admin-api/applications/create", "why": f"register {files.entity_id} from its metadata",
-         "body": {"identifier": files.entity_id, "name": "saml2-sp demo", "protocols": ["saml2"], "fields": {"samlSpMetadata": sp_metadata_xml}}},
+         "body": {"identifier": files.entity_id, "name": "saml2-sp-csharp demo", "protocols": ["saml2"], "fields": {"samlSpMetadata": sp_metadata_xml}}},
         {"method": "POST", "path": f"{base}/admin-api/saml2/upload-metadata", "why": "(only if it already exists) consume the metadata again",
          "body": {"sp": files.entity_id, "family": "saml2", "document": sp_metadata_xml}},
         {"method": "GET", "path": idp_metadata_url(base, files.entity_id), "body": None, "why": f"fetch the IdP metadata into {files.idp_metadata}"},
