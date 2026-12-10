@@ -29,7 +29,7 @@ Register the service provider from its metadata. The install script does this. T
 
 ### 2. Create the PEP's service account
 
-A directory account with no password, owned by `admin-write`, in the group `remote-peps`. The demo's account is `pep-saml-demo` (`--pep-name`).
+A directory account with no password, owned by `admin-write`, in the group `remote-peps`. The demo's account is `pep-saml2-sp-csharp-demo` (`--pep-name`).
 
 ### 3. Make the PEP's key, certify it and bind the PEP
 
@@ -101,7 +101,7 @@ Add a `pep` section to `saml.json`. The PEP is off unless it is present.
 
 An unknown member is refused. `ServiceProvider.Create` and `FromFile` start the PEP after the identity provider's metadata is read (the `pdpUrl` default needs its entityID). `Start` registers and, in `local` mode, pulls once. An unreachable service is retried on the PEP's own thread. Decisions are Unavailable until then. If `pdpUrl` was not in the section and the package's detail starts with `pep.pdpUrl`, the message adds that the identity provider's entityID is not iya-sts's URL.
 
-`ssf.clientCertificate` and `ssf.clientKey` are the receiver's own TLS client identity: both or neither (PEM, a path relative to the configuration, or a placeholder). They must parse as a certificate and a PKCS#8 key (`BEGIN PRIVATE KEY`). The demo presents that pair, and falls back to the SP key pair. The install script asks iya-sts to issue the pair (`issue-tls-client-certificate`, key algorithm `ec-p256`, label `saml2-sp demo SSF`). The certificate's common name is readable. The SP certificate is not added to the process-wide truststore, and an anchor an earlier run stored on the application is removed.
+`ssf.clientCertificate` and `ssf.clientKey` are the receiver's own TLS client identity: both or neither (PEM, a path relative to the configuration, or a placeholder). They must parse as a certificate and a PKCS#8 key (`BEGIN PRIVATE KEY`). The demo presents that pair, and falls back to the SP key pair. The install script asks iya-sts to issue the pair (`issue-tls-client-certificate`, key algorithm `ec-p256`, label `saml2-sp-csharp demo SSF`). The certificate's common name is readable. The SP certificate is not added to the process-wide truststore, and an anchor an earlier run stored on the application is removed.
 
 ## Decide
 
@@ -168,7 +168,7 @@ The SAML key pair (`privateKey` / `certificate`) signs AuthnRequests and decrypt
 
 With a `pep` section, the demo protects `GET /attribute-protected` (`Access.Of("read", "attribute-protected", "attr1")`) and `/orders/<id>` (`read` on GET, `write` on any other method, type `order`, id the path segment). No sign-in is 401. The status after that is `HttpStatus`: 200 on a Permit, 403 on a Deny and on Unavailable. When the service provider will not load, the page is 403 (`No decision could be asked for: the service provider is not configured`). The demo keeps one session, the `sid` cookie. The page shows the username when the assertion carries one, and the NameID otherwise. The signed-in pages' top bar links `/`, `/attribute-protected` and `/orders/42`. Sign out is a form posting to `/logout`.
 
-`python3 scripts/configure_iya_sts.py --pep local` (or a bare `--pep`) or `--pep central` (`--pep-name`, default `pep-saml-demo`) does steps 2 to 6, gives the test user `attr1=abc123`, and writes the `pep` section. The receiver's key and certificate land at `generated/ssf-client.key` (mode 0600) and `generated/ssf-client.crt`. `--dry-run` lists every call and prints no secret.
+`python3 scripts/configure_iya_sts.py --pep local` (or a bare `--pep`) or `--pep central` (`--pep-name`, default `pep-saml2-sp-csharp-demo`) does steps 2 to 6, gives the test user `attr1=abc123`, and writes the `pep` section. The receiver's key and certificate land at `generated/ssf-client.key` (mode 0600) and `generated/ssf-client.crt`. `--dry-run` lists every call and prints no secret.
 
 The signed-in home page has three tabs: **Identity**, **CAEP & RISC events** (**Request verification event**), and **Policy enforcement**. That tab is four collapsible panes (Decisions, Cached policy, The PEP, and Control plane). Denied counts refusals. With no PEP configured it says there is no policy enforcement point. `demo/public/pep.js` redraws it every 2 seconds from `GET /pep-status.html`. `GET /pep-status` is the same status as JSON. Both are 401 without a sign-in.
 
