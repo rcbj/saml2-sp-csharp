@@ -149,6 +149,70 @@ public class SignatureVectorTests
         Assert.NotNull(Canon.VerifySigned(root, metadata.Certs, "the assertion"));
     }
 
+    /// <summary>
+    /// The vector's assertion inside a samlp:Response that declares xmlns:samlp (and other
+    /// namespaces the assertion does not use). A Reference without a canonicalization Transform is
+    /// inclusive Canonical XML 1.0 over the element in its document (XMLDSig 4.4.3.2), whose
+    /// namespace axis holds the Response's declarations: iya-sts's ECDSA assertions list no
+    /// exc-c14n Transform, so their digest no longer matches (rcbj/iya-sts#2692), as in every other
+    /// verifier. RSA and post-quantum assertions list exc-c14n and still verify.
+    /// </summary>
+    [Theory]
+    [InlineData("xml/ecdsa-sha256.json", false)]
+    [InlineData("xml/ecdsa-sha384.json", false)]
+    [InlineData("xml/rsa-sha256.json", true)]
+    [InlineData("xml/rsa-sha384.json", true)]
+    [InlineData("xml/rsa-sha512.json", true)]
+    [InlineData("xml/ml-dsa-44.json", true)]
+    [InlineData("xml/ml-dsa-65.json", true)]
+    [InlineData("xml/ml-dsa-87.json", true)]
+    [InlineData("xml/slh-dsa-sha2-128s.json", true)]
+    public void AnAssertionNestedInAResponseIsCanonicalizedInItsDocument(string file, bool verifies)
+    {
+        var vector = Vector(file);
+        var cert = IyaSec.Saml.Keys.LoadCertificate((string)vector["certificate_pem"]!);
+        string Wrapped() =>
+            "<samlp:Response xmlns:samlp=\"urn:oasis:names:tc:SAML:2.0:protocol\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" ID=\"_nested\" Version=\"2.0\" IssueInstant=\"2026-12-12T00:00:00Z\">" +
+            "<samlp:Status><samlp:StatusCode Value=\"urn:oasis:names:tc:SAML:2.0:status:Success\"/></samlp:Status>" +
+            (string)vector["assertion_xml"]! + "</samlp:Response>";
+        System.Xml.XmlElement Nested() => XmlUtil.Children(XmlUtil.Parse(Wrapped(), "the vector"), XmlUtil.NsSaml, "Assertion")[0];
+        if (verifies)
+            Assert.NotNull(Canon.VerifySigned(Nested(), new[] { cert }, "the assertion"));
+        else
+            World.Rejects(() => Canon.VerifySigned(Nested(), new[] { cert }, "the assertion"), "signature", "does not verify against the identity provider's certificate");
+
+        // The same through the ACS: an unsolicited, unsigned Response carrying the assertion.
+        var metadata = "<md:EntityDescriptor xmlns:md=\"urn:oasis:names:tc:SAML:2.0:metadata\" xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\" entityID=\"https://sts.example.test/realms/interop\">" +
+                       "<md:IDPSSODescriptor protocolSupportEnumeration=\"urn:oasis:names:tc:SAML:2.0:protocol\"><md:KeyDescriptor use=\"signing\"><ds:KeyInfo><ds:X509Data><ds:X509Certificate>" +
+                       Convert.ToBase64String(cert.RawData) + "</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor>" +
+                       "<md:SingleSignOnService Binding=\"urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST\" Location=\"https://sts.example.test/sso\"/></md:IDPSSODescriptor></md:EntityDescriptor>";
+        var sp = World.MustSp(new Dictionary<string, object?> { ["idpMetadata"] = metadata, ["allowUnsolicited"] = true });
+        var ex = Assert.Throws<SamlException>(() => World.PostAcs(sp, Wrapped(), "", null));
+        if (verifies)
+            Assert.NotEqual("signature", ex.Code); // past the signature; the vector's audience and times are not this SP's
+        else
+        {
+            Assert.Equal("signature", ex.Code);
+            Assert.Contains("the assertion's signature does not verify", ex.Message, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [InlineData("xml/ecdsa-sha256.json")]
+    [InlineData("xml/ecdsa-sha384.json")]
+    public void AnEcdsaAssertionVerifiesWhereItIsTheDocumentAndInAContextThatDeclaresNothingElse(string file)
+    {
+        var vector = Vector(file);
+        var cert = IyaSec.Saml.Keys.LoadCertificate((string)vector["certificate_pem"]!);
+        Assert.NotNull(Canon.VerifySigned(Document(vector).Root, new[] { cert }, "the assertion"));
+        // A parent that declares only what the assertion already declares adds nothing to its namespace axis.
+        var parent = XmlUtil.Parse("<saml:Wrapper xmlns:saml=\"urn:oasis:names:tc:SAML:2.0:assertion\">" + (string)vector["assertion_xml"]! + "</saml:Wrapper>", "the vector");
+        Assert.NotNull(Canon.VerifySigned(XmlUtil.Children(parent, XmlUtil.NsSaml, "Assertion")[0], new[] { cert }, "the assertion"));
+        // An inherited xml:* attribute is part of inclusive C14N of a document subset (C14N 1.0 section 2.4).
+        var lang = XmlUtil.Parse("<saml:Wrapper xmlns:saml=\"urn:oasis:names:tc:SAML:2.0:assertion\" xml:lang=\"en\">" + (string)vector["assertion_xml"]! + "</saml:Wrapper>", "the vector");
+        World.Rejects(() => Canon.VerifySigned(XmlUtil.Children(lang, XmlUtil.NsSaml, "Assertion")[0], new[] { cert }, "the assertion"), "signature", "does not verify");
+    }
+
     static (System.Xml.XmlElement Root, System.Security.Cryptography.X509Certificates.X509Certificate2 Cert) Document(JsonObject vector)
     {
         var xml = (string)(vector["assertion_xml"] ?? vector["response_xml"])!;

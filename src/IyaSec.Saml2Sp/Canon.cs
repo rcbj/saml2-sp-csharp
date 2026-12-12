@@ -164,14 +164,61 @@ static class Canon
             SignedXml.XmlDsigC14NWithCommentsTransformUrl => new XmlDsigC14NWithCommentsTransform(),
             _ => throw new SamlException("signature", "the signature uses the canonicalization " + OrNone(algorithm) + ", which is refused"),
         };
+        var inclusive = algorithm is SignedXml.XmlDsigC14NTransformUrl or SignedXml.XmlDsigC14NWithCommentsTransformUrl;
         var doc = new XmlDocument { PreserveWhitespace = true };
-        doc.LoadXml(element.OuterXml);
+        doc.LoadXml(inclusive ? InContext(element) : element.OuterXml);
         transform.LoadInput(doc);
         using var stream = (Stream)transform.GetOutput()!;
         if (stream.CanSeek) stream.Position = 0;
         using var copy = new MemoryStream();
         stream.CopyTo(copy);
         return copy.ToArray();
+    }
+
+    const string NsXmlns = "http://www.w3.org/2000/xmlns/";
+    const string NsXml = "http://www.w3.org/XML/1998/namespace";
+
+    /// <summary>
+    /// The element as inclusive Canonical XML 1.0 sees it inside its document (a document subset
+    /// whose apex is the element): its namespace axis holds every namespace in scope from its
+    /// ancestors, so their declarations are put on the copy (the nearest ancestor's wins; the
+    /// element's own declarations win over all), and the xml:* attributes of its ancestors are
+    /// inherited (C14N 1.0 section 2.4) unless the element has its own. An empty default namespace
+    /// in scope is no namespace and is not declared.
+    /// </summary>
+    static string InContext(XmlElement element)
+    {
+        var holder = new XmlDocument { PreserveWhitespace = true };
+        var copy = (XmlElement)holder.ImportNode(element, true);
+        holder.AppendChild(copy);
+        var declared = new HashSet<string>(StringComparer.Ordinal);
+        var inherited = new HashSet<string>(StringComparer.Ordinal);
+        foreach (XmlAttribute attr in element.Attributes)
+        {
+            if (attr.NamespaceURI == NsXmlns) declared.Add(attr.Prefix.Length == 0 ? "" : attr.LocalName);
+            else if (attr.NamespaceURI == NsXml) inherited.Add(attr.LocalName);
+        }
+        for (var node = element.ParentNode as XmlElement; node != null; node = node.ParentNode as XmlElement)
+        {
+            foreach (XmlAttribute attr in node.Attributes)
+            {
+                if (attr.NamespaceURI == NsXmlns)
+                {
+                    var prefix = attr.Prefix.Length == 0 ? "" : attr.LocalName;
+                    if (!declared.Add(prefix) || attr.Value.Length == 0) continue;
+                    var made = prefix.Length == 0 ? holder.CreateAttribute("xmlns", NsXmlns) : holder.CreateAttribute("xmlns", prefix, NsXmlns);
+                    made.Value = attr.Value;
+                    copy.Attributes.Append(made);
+                }
+                else if (attr.NamespaceURI == NsXml && inherited.Add(attr.LocalName))
+                {
+                    var made = holder.CreateAttribute("xml", attr.LocalName, NsXml);
+                    made.Value = attr.Value;
+                    copy.Attributes.Append(made);
+                }
+            }
+        }
+        return holder.OuterXml;
     }
 
     static byte[] Hash(HashAlgorithmName name, byte[] data) => name.Name switch
