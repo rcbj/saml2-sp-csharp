@@ -10,13 +10,6 @@ namespace IyaSec.Saml;
 
 static class Canon
 {
-    static readonly Dictionary<string, HashAlgorithmName> SignatureAlgs = new()
-    {
-        [XmlUtil.RsaSha256] = HashAlgorithmName.SHA256,
-        [XmlUtil.RsaSha384] = HashAlgorithmName.SHA384,
-        [XmlUtil.RsaSha512] = HashAlgorithmName.SHA512,
-    };
-
     static readonly Dictionary<string, HashAlgorithmName> DigestAlgs = new()
     {
         [SignedXml.XmlDsigSHA256Url] = HashAlgorithmName.SHA256,
@@ -52,8 +45,8 @@ static class Canon
         if (!AllowedC14N(c14n))
             throw new SamlException("signature", what + "'s signature uses the canonicalization " + OrNone(c14n) + ", which is refused");
         var sigAlg = AlgorithmOf(signedInfo, "SignatureMethod");
-        if (!SignatureAlgs.TryGetValue(sigAlg, out var hash))
-            throw new SamlException("signature", what + "'s signature uses " + OrNone(sigAlg) + ", which is refused (SHA-1 and non-RSA algorithms are not accepted)");
+        if (SignatureAlgorithms.XmlMethodOf(sigAlg) == null)
+            throw new SamlException("signature", what + "'s signature uses " + OrNone(sigAlg) + ", which is refused (accepted: " + string.Join(", ", SignatureAlgorithms.Xml.Select(m => m.Name)) + "; SHA-1 is not accepted)");
         var refs = XmlUtil.Children(signedInfo, XmlUtil.NsDsig, "Reference");
         if (refs.Count != 1)
             throw new SamlException("signature", what + "'s signature has " + refs.Count + " references; exactly one is accepted");
@@ -89,9 +82,7 @@ static class Canon
         var verified = false;
         foreach (var cert in certs)
         {
-            using var pub = cert.GetRSAPublicKey();
-            if (pub == null) continue;
-            if (pub.VerifyData(signedBytes, sigBytes, hash, RSASignaturePadding.Pkcs1))
+            if (SignatureAlgorithms.VerifyXml(sigAlg, cert, signedBytes, sigBytes))
             {
                 verified = true;
                 break;
