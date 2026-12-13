@@ -276,7 +276,10 @@ public class SpTests
     [Fact]
     public void DecryptsAnEncryptedAssertion()
     {
-        var sp = World.MustSp();
+        var sp = World.MustSp(new Dictionary<string, object?> { ["allowCbcEncryption"] = true });
+        var strict = World.MustSp();
+        var cbc = World.SignedAssertion(inResponseTo: "_r").Xml;
+        World.Rejects(() => World.PostAcs(strict, World.ResponseXml(inResponseTo: "_r", sign: true, assertion: World.EncryptAssertion(cbc, "aes-128-cbc"), hasAssertion: true), "_r", null), "decryption", "AES-CBC is refused unless it is allowed");
         foreach (var cipherName in new[] { "aes-256-gcm", "aes-128-cbc" })
         {
             var made = World.SignedAssertion(inResponseTo: "_r").Xml;

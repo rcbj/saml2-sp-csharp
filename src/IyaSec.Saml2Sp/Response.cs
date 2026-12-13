@@ -69,7 +69,8 @@ static class ResponseValidator
         public string AcsUrl { get; init; } = "";
         public string IdpEntityId { get; init; } = "";
         public List<X509Certificate2> IdpCertificates { get; init; } = new();
-        public RSA DecryptionKey { get; init; } = null!;
+        public XmlDecryptionKey? DecryptionKey { get; init; }
+        public bool AllowCbc { get; init; }
         public long ClockSkewMs { get; init; }
         public bool WantAssertionsSigned { get; init; } = true;
         public bool WantAssertionsEncrypted { get; init; }
@@ -127,7 +128,7 @@ static class ResponseValidator
         if (encrypted.Count == 1)
         {
             wasEncrypted = true;
-            var assertionXml = Encryption.DecryptElement(encrypted[0], ctx.DecryptionKey);
+            var assertionXml = XmlDecryption.DecryptElement(encrypted[0], ctx.DecryptionKey, ctx.AllowCbc);
             var doc = XmlUtil.Parse(assertionXml, "the decrypted assertion");
             XmlUtil.AssertUniqueIds(doc);
             assertion = doc;
@@ -153,7 +154,7 @@ static class ResponseValidator
         var encryptedId = XmlUtil.One(subject, XmlUtil.NsSaml, "EncryptedID");
         if (nameId == null && encryptedId != null)
         {
-            nameId = XmlUtil.Parse(Encryption.DecryptElement(encryptedId, ctx.DecryptionKey), "the decrypted NameID");
+            nameId = XmlUtil.Parse(XmlDecryption.DecryptElement(encryptedId, ctx.DecryptionKey, ctx.AllowCbc), "the decrypted NameID");
             if (!XmlUtil.Same(nameId, XmlUtil.NsSaml, "NameID")) throw Invalid("the EncryptedID does not hold a NameID");
         }
         if (nameId == null || XmlUtil.TextOf(nameId).Length == 0) throw Invalid("the assertion's Subject has no NameID");
@@ -222,7 +223,7 @@ static class ResponseValidator
             var decrypted = new List<XmlElement>();
             foreach (var enc in XmlUtil.Children(statement, XmlUtil.NsSaml, "EncryptedAttribute"))
             {
-                var element = XmlUtil.Parse(Encryption.DecryptElement(enc, ctx.DecryptionKey), "the decrypted attribute");
+                var element = XmlUtil.Parse(XmlDecryption.DecryptElement(enc, ctx.DecryptionKey, ctx.AllowCbc), "the decrypted attribute");
                 if (!XmlUtil.Same(element, XmlUtil.NsSaml, "Attribute"))
                     throw Invalid("an EncryptedAttribute does not hold an Attribute");
                 decrypted.Add(element);
