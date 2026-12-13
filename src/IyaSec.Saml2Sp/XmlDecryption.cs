@@ -228,11 +228,11 @@ public static class XmlDecryption
     /// <summary>The one message for a ciphertext that does not decrypt.</summary>
     public const string Uniform = "the encrypted content could not be decrypted";
 
-    internal const string NsXenc = "http://www.w3.org/2001/04/xmlenc#";
-    internal const string NsXenc11 = "http://www.w3.org/2009/xmlenc11#";
-    internal const string NsDsig = "http://www.w3.org/2000/09/xmldsig#";
-    internal const string NsDsig11 = "http://www.w3.org/2009/xmldsig11#";
-    internal const string NsDsigMore2021 = "http://www.w3.org/2021/04/xmldsig-more#";
+    public const string NsXenc = "http://www.w3.org/2001/04/xmlenc#";
+    public const string NsXenc11 = "http://www.w3.org/2009/xmlenc11#";
+    public const string NsDsig = "http://www.w3.org/2000/09/xmldsig#";
+    public const string NsDsig11 = "http://www.w3.org/2009/xmldsig11#";
+    public const string NsDsigMore2021 = "http://www.w3.org/2021/04/xmldsig-more#";
 
     public const string RsaOaepMgf1p = "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p";
     public const string RsaOaep = "http://www.w3.org/2009/xmlenc11#rsa-oaep";
