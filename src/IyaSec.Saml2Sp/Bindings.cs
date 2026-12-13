@@ -60,14 +60,14 @@ public static class Bindings
         }
     }
 
-    internal static string RedirectQuery(string param, string xml, string? relayState, RSA key)
+    internal static string RedirectQuery(string param, string xml, string? relayState, JwsSigningKey key, XmlSigning.Method method)
     {
         var encoded = Convert.ToBase64String(DeflateRaw(Encoding.UTF8.GetBytes(xml)));
         var parts = new List<string> { param + "=" + UriEscape(encoded) };
         if (relayState != null) parts.Add("RelayState=" + UriEscape(relayState));
-        parts.Add("SigAlg=" + UriEscape(XmlUtil.RsaSha256));
+        parts.Add("SigAlg=" + UriEscape(method.Uri));
         var signed = string.Join("&", parts);
-        var sig = key.SignData(Encoding.UTF8.GetBytes(signed), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var sig = XmlSigning.Sign(key, method, Encoding.UTF8.GetBytes(signed));
         return signed + "&Signature=" + UriEscape(Convert.ToBase64String(sig));
     }
 

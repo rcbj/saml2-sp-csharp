@@ -185,11 +185,11 @@ public sealed class ServiceProvider
         var xml = "<samlp:AuthnRequest xmlns:samlp=\"" + XmlUtil.NsSamlp + "\" xmlns:saml=\"" + XmlUtil.NsSaml + "\" ID=\"" + elementId + "\" Version=\"2.0\" IssueInstant=\"" + Ids.Iso(default) + "\" Destination=\"" + XmlUtil.Escape(destination) + "\" AssertionConsumerServiceURL=\"" + XmlUtil.Escape(Config.AcsUrl) + "\" ProtocolBinding=\"" + protocol + "\"" + force + passive + "><saml:Issuer>" + XmlUtil.Escape(Config.EntityId) + "</saml:Issuer>" + subject + policy + "</samlp:AuthnRequest>";
         if (binding == "redirect")
         {
-            var query = Bindings.RedirectQuery("SAMLRequest", xml, options.RelayState, Config.PrivateKey);
+            var query = Bindings.RedirectQuery("SAMLRequest", xml, options.RelayState, Config.SigningKey, Config.SignatureMethod);
             var join = destination.Contains('?', StringComparison.Ordinal) ? "&" : "?";
             return new LoginRequest { Id = elementId, Binding = binding, ResponseBinding = response, Url = destination + join + query, Xml = xml };
         }
-        var signed = Canon.SignEnveloped(xml, elementId, Config.PrivateKey, Config.Certificate);
+        var signed = Canon.SignEnveloped(xml, elementId, Config.SigningKey, Config.SignatureMethod, Config.Certificate);
         var fields = new Dictionary<string, string> { ["SAMLRequest"] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(signed)) };
         var order = new List<string> { "SAMLRequest" };
         if (options.RelayState != null)
@@ -233,7 +233,8 @@ public sealed class ServiceProvider
             AcsUrl = Config.AcsUrl,
             IdpEntityId = idp.EntityId,
             IdpCertificates = idp.Certs,
-            DecryptionKey = Config.PrivateKey,
+            DecryptionKey = Config.DecryptionKey,
+            AllowCbc = Config.AllowCbcEncryption,
             ClockSkewMs = Config.ClockSkewMs,
             WantAssertionsSigned = Config.WantAssertionsSigned,
             WantAssertionsEncrypted = Config.WantAssertionsEncrypted,
@@ -245,8 +246,8 @@ public sealed class ServiceProvider
         if (art.Length > 0)
         {
             var resolved = async == true
-                ? await Artifact.ResolveAsync(art, Config.EntityId, idp.EntityId, idp.ArtifactResolutionServices, idp.FirstArs, idp.Certs, Config.PrivateKey, Config.Certificate, Tls(), cancel).ConfigureAwait(false)
-                : Artifact.Resolve(art, Config.EntityId, idp.EntityId, idp.ArtifactResolutionServices, idp.FirstArs, idp.Certs, Config.PrivateKey, Config.Certificate, Tls());
+                ? await Artifact.ResolveAsync(art, Config.EntityId, idp.EntityId, idp.ArtifactResolutionServices, idp.FirstArs, idp.Certs, Config.SigningKey, Config.SignatureMethod, Config.Certificate, Tls(), cancel).ConfigureAwait(false)
+                : Artifact.Resolve(art, Config.EntityId, idp.EntityId, idp.ArtifactResolutionServices, idp.FirstArs, idp.Certs, Config.SigningKey, Config.SignatureMethod, Config.Certificate, Tls());
             string? relay = null;
             if (form.TryGetValue("SAMLart", out var posted) && posted.Length > 0)
             {

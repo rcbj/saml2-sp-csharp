@@ -17,15 +17,19 @@ static class Canon
         [SignedXml.XmlDsigSHA512Url] = HashAlgorithmName.SHA512,
     };
 
-    internal static string SignEnveloped(string xml, string elementId, RSA key, X509Certificate2 cert)
+    /// <summary>
+    /// Signs the element with ID <paramref name="elementId"/> with an enveloped signature: exclusive
+    /// C14N, the method's Reference digest, and the SignatureMethod <paramref name="method"/>.
+    /// </summary>
+    internal static string SignEnveloped(string xml, string elementId, JwsSigningKey key, XmlSigning.Method method, X509Certificate2 cert)
     {
         var root = XmlUtil.Parse(xml, "the message to sign");
         var target = XmlUtil.ElementById(root, elementId) ?? throw new SamlException("signature", "no element has ID " + elementId);
-        var digest = Convert.ToBase64String(Hash(HashAlgorithmName.SHA256, Exclusive(target)));
-        var signature = SignatureElement(root.OwnerDocument!, elementId, digest, cert);
+        var digest = Convert.ToBase64String(Hash(method.Hash, Exclusive(target)));
+        var signature = SignatureElement(root.OwnerDocument!, elementId, digest, method, cert);
         InsertAfterIssuer(target, signature);
         var signedInfo = XmlUtil.Children(signature, XmlUtil.NsDsig, "SignedInfo")[0];
-        var value = key.SignData(Exclusive(signedInfo), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var value = XmlSigning.Sign(key, method, Exclusive(signedInfo));
         XmlUtil.Children(signature, XmlUtil.NsDsig, "SignatureValue")[0].InnerText = Convert.ToBase64String(value);
         return root.OuterXml;
     }
@@ -254,15 +258,15 @@ static class Canon
     static string OrNone(string value) => value.Length == 0 ? "(none)" : value;
     static string OrNothing(string value) => value.Length == 0 ? "(nothing)" : value;
 
-    static XmlElement SignatureElement(XmlDocument doc, string elementId, string digest, X509Certificate2 cert)
+    static XmlElement SignatureElement(XmlDocument doc, string elementId, string digest, XmlSigning.Method method, X509Certificate2 cert)
     {
         var xml = "<ds:Signature xmlns:ds=\"" + SignedXml.XmlDsigNamespaceUrl + "\"><ds:SignedInfo xmlns:ds=\"" + SignedXml.XmlDsigNamespaceUrl + "\">" +
                   "<ds:CanonicalizationMethod Algorithm=\"" + SignedXml.XmlDsigExcC14NTransformUrl + "\"></ds:CanonicalizationMethod>" +
-                  "<ds:SignatureMethod Algorithm=\"" + SignedXml.XmlDsigRSASHA256Url + "\"></ds:SignatureMethod>" +
+                  "<ds:SignatureMethod Algorithm=\"" + method.Uri + "\"></ds:SignatureMethod>" +
                   "<ds:Reference URI=\"#" + elementId + "\"><ds:Transforms>" +
                   "<ds:Transform Algorithm=\"" + SignedXml.XmlDsigEnvelopedSignatureTransformUrl + "\"></ds:Transform>" +
                   "<ds:Transform Algorithm=\"" + SignedXml.XmlDsigExcC14NTransformUrl + "\"></ds:Transform></ds:Transforms>" +
-                  "<ds:DigestMethod Algorithm=\"" + SignedXml.XmlDsigSHA256Url + "\"></ds:DigestMethod>" +
+                  "<ds:DigestMethod Algorithm=\"" + method.DigestUri + "\"></ds:DigestMethod>" +
                   "<ds:DigestValue>" + digest + "</ds:DigestValue></ds:Reference></ds:SignedInfo>" +
                   "<ds:SignatureValue></ds:SignatureValue><ds:KeyInfo><ds:X509Data><ds:X509Certificate>" +
                   Keys.CertBody(cert) + "</ds:X509Certificate></ds:X509Data></ds:KeyInfo></ds:Signature>";

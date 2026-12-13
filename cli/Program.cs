@@ -6,12 +6,18 @@ using IyaSec.Saml;
 
 const string UsageText = """
 Usage:
-  saml2-sp generate-keys --config <saml.json> [--cn <name>] [--entity-id <url>] [--days <n>] [--bits <n>] [--force]
-  saml2-sp generate-keys --key <file> --cert <file> [--cn <name>] [--entity-id <url>] [--days <n>] [--bits <n>] [--force]
-      A new RSA key and a self-signed certificate, written where the configuration's privateKey and
+  saml2-sp generate-keys --config <saml.json> [--key-type <type>] [--encryption <kem>] [--cn <name>] [--entity-id <url>] [--days <n>] [--bits <n>] [--force]
+  saml2-sp generate-keys --key <file> --cert <file> [--key-type <type>] [--encryption <kem> --encryption-key <file> --encryption-cert <file>] [--cn <name>] [--entity-id <url>] [--days <n>] [--bits <n>] [--force]
+      A new signing key and a self-signed certificate, written where the configuration's privateKey and
       certificate point (or to --key and --cert). Refuses to replace existing files without --force.
+      --key-type: rsa (default; --bits 2048, 3072 or 4096), ec-p256, ec-p384, ec-p521, ml-dsa-44,
+      ml-dsa-65, ml-dsa-87, slh-dsa-sha2-128s, slh-dsa-shake-128s. An RSA or EC key also decrypts.
+      --encryption ml-kem-512|ml-kem-768|ml-kem-1024 also writes an ML-KEM encryption key and a
+      certificate for it, issued by the new signing key, where the configuration's encryptionKey and
+      encryptionCertificate point (or to --encryption-key and --encryption-cert).
       The subject is CN=<--cn, default 'saml2-sp service provider'>, O=saml2-sp, and the entityID
       (--entity-id, else the configuration's entityId) as a subjectAltName URI: never a bare host.
+      The encryption certificate's common name is the same with ' encryption' after it.
 
   saml2-sp metadata --config <saml.json> [--out <file>] [--entity-id <url>] [--acs-url <url>]
       This service provider's SAML metadata, from the configuration and its certificate. Written to
@@ -111,16 +117,59 @@ static void GenerateKeys(Dictionary<string, string> parsed)
         if (!int.TryParse(rawBits, out bits) || bits is not (2048 or 3072 or 4096))
             throw new InvalidOperationException("--bits must be 2048, 3072 or 4096");
     }
+    var keyType = parsed.GetValueOrDefault("key-type") ?? "rsa";
+    if (!Keys.KeyTypes.ContainsKey(keyType))
+        throw new InvalidOperationException("--key-type must be one of " + string.Join(", ", Keys.KeyTypes.Keys));
+    var kem = parsed.GetValueOrDefault("encryption") ?? "";
+    if (kem.Length > 0 && kem is not ("ml-kem-512" or "ml-kem-768" or "ml-kem-1024"))
+        throw new InvalidOperationException("--encryption must be ml-kem-512, ml-kem-768 or ml-kem-1024");
+    var encryptionPaths = kem.Length > 0 ? EncryptionPaths(parsed) : default;
+    if (kem.Length > 0 && parsed.GetValueOrDefault("force") != "true" && (File.Exists(encryptionPaths.Key) || File.Exists(encryptionPaths.Cert)))
+        throw new InvalidOperationException((File.Exists(encryptionPaths.Key) ? encryptionPaths.Key : encryptionPaths.Cert) + " already exists; pass --force to replace the key pair.");
     var subject = Keys.ServiceProviderSubject(paths.Cn, paths.EntityId);
-    using var pair = Keys.CreateSelfSignedKeyPair(subject, days, bits);
-    WriteMode(paths.Key, pair.PrivateKeyPem, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-    WriteMode(paths.Cert, pair.CertificatePem, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
-    Console.WriteLine("Wrote the private key  " + paths.Key + " (mode 600)");
-    Console.WriteLine("Wrote the certificate  " + paths.Cert);
+    using var pair = Keys.CreateSelfSignedKeyPair(subject, days, keyType, bits);
+    Written(paths.Key, paths.Cert, subject, pair, "");
+    if (kem.Length == 0) return;
+    var encryptionSubject = new CertificateSubject(subject.CommonName + " encryption", subject.Organization, subject.Uris);
+    using var encryption = Keys.CreateEncryptionKeyPair(kem, encryptionSubject, pair, subject, days);
+    Written(encryptionPaths.Key, encryptionPaths.Cert, encryptionSubject, encryption, kem + " ");
+}
+
+static void Written(string keyPath, string certPath, CertificateSubject subject, KeyPair pair, string what)
+{
+    WriteMode(keyPath, pair.PrivateKeyPem, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+    WriteMode(certPath, pair.CertificatePem, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+    Console.WriteLine("Wrote the " + what + "private key  " + keyPath + " (mode 600)");
+    Console.WriteLine("Wrote the " + what + "certificate  " + certPath);
     Console.WriteLine("  subject   " + subject.Name());
     foreach (var uri in subject.Uris) Console.WriteLine("  URI SAN   " + uri);
     Console.WriteLine("  valid to  " + pair.ValidTo());
     Console.WriteLine("  sha256    " + pair.Fingerprint256());
+}
+
+static (string Key, string Cert) EncryptionPaths(Dictionary<string, string> parsed)
+{
+    var key = parsed.GetValueOrDefault("encryption-key") ?? "";
+    var cert = parsed.GetValueOrDefault("encryption-cert") ?? "";
+    var configPath = parsed.GetValueOrDefault("config") ?? "";
+    if (configPath.Length > 0 && (key.Length == 0 || cert.Length == 0))
+    {
+        var raw = ReadObject(configPath);
+        var baseDir = Path.GetDirectoryName(Abs(configPath)) ?? "";
+        string At(string? value, string what)
+        {
+            if (string.IsNullOrEmpty(value) || value.Contains("-----BEGIN ", StringComparison.Ordinal) || value.StartsWith("env:", StringComparison.Ordinal))
+                throw new InvalidOperationException(configPath + "'s " + what + " must be a file path for generate-keys --encryption to write to");
+            if (value.StartsWith("file:", StringComparison.Ordinal)) value = value[5..];
+            if (!Path.IsPathRooted(value)) value = Path.Combine(baseDir, value);
+            return Path.GetFullPath(value);
+        }
+        if (key.Length == 0) key = At(RawString(raw, "encryptionKey"), "encryptionKey");
+        if (cert.Length == 0) cert = At(RawString(raw, "encryptionCertificate"), "encryptionCertificate");
+    }
+    if (key.Length == 0 || cert.Length == 0)
+        throw new InvalidOperationException("generate-keys --encryption needs --encryption-key and --encryption-cert, or a configuration that names encryptionKey and encryptionCertificate");
+    return (Abs(key), Abs(cert));
 }
 
 static (string Key, string Cert, string Cn, string EntityId) KeyPaths(Dictionary<string, string> parsed)
