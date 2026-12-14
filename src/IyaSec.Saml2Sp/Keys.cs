@@ -12,6 +12,7 @@ public sealed class KeyPair : IDisposable
     public string PrivateKeyPem { get; }
     public string CertificatePem { get; }
     public X509Certificate2 Certificate { get; }
+    /// <summary>The key when it is RSA; null for the other key types (read <see cref="PrivateKeyPem"/>).</summary>
     public RSA PrivateKey { get; }
 
     internal KeyPair(string privateKeyPem, string certificatePem, X509Certificate2 certificate, RSA privateKey)
@@ -37,7 +38,7 @@ public sealed class KeyPair : IDisposable
     public void Dispose()
     {
         Certificate.Dispose();
-        PrivateKey.Dispose();
+        PrivateKey?.Dispose();
     }
 }
 
@@ -130,6 +131,56 @@ public static class Keys
         return new KeyPair(key.ExportPkcs8PrivateKeyPem(), cert.ExportCertificatePem(), cert, key);
     }
 
+    /// <summary>The key types <c>saml2-sp generate-keys --key-type</c> makes, and the JWS algorithm each is generated for.</summary>
+    public static readonly IReadOnlyDictionary<string, string> KeyTypes = new Dictionary<string, string>
+    {
+        ["rsa"] = "RS256",
+        ["ec-p256"] = "ES256",
+        ["ec-p384"] = "ES384",
+        ["ec-p521"] = "ES512",
+        ["ml-dsa-44"] = "ML-DSA-44",
+        ["ml-dsa-65"] = "ML-DSA-65",
+        ["ml-dsa-87"] = "ML-DSA-87",
+        ["slh-dsa-sha2-128s"] = "SLH-DSA-SHA2-128s",
+        ["slh-dsa-shake-128s"] = "SLH-DSA-SHAKE-128s",
+    };
+
+    /// <summary>
+    /// A signing key of <paramref name="keyType"/> (one of <see cref="KeyTypes"/>) and a self-signed
+    /// certificate. <c>rsa</c> is <see cref="CreateSelfSignedKeyPair(CertificateSubject, int, int)"/>.
+    /// </summary>
+    public static KeyPair CreateSelfSignedKeyPair(CertificateSubject subject, int days, string keyType, int bits = 0)
+    {
+        if (!KeyTypes.TryGetValue(keyType ?? "", out var alg))
+            throw new SamlException("config", "the key type must be one of " + string.Join(", ", KeyTypes.Keys) + ", not " + keyType);
+        if (keyType == "rsa") return CreateSelfSignedKeyPair(subject, days, bits);
+        var key = JwsSigningKey.Generate(alg);
+        var cert = XmlSigning.SelfSigned(key, subject, days);
+        return new KeyPair(key.ExportPkcs8Pem(), cert.ExportCertificatePem(), cert, null!);
+    }
+
+    /// <summary>
+    /// An ML-KEM encryption key (<c>ml-kem-512</c>, <c>ml-kem-768</c> or <c>ml-kem-1024</c>) and a
+    /// certificate for it (keyUsage keyEncipherment), issued by the signing key pair
+    /// <paramref name="issuer"/>, which <paramref name="issuerSubject"/> names. An ML-KEM key cannot
+    /// sign its own certificate.
+    /// </summary>
+    public static KeyPair CreateEncryptionKeyPair(string kem, CertificateSubject subject, KeyPair issuer, CertificateSubject issuerSubject, int days = 0)
+    {
+        XmlDecryptionKey key;
+        try
+        {
+            key = XmlDecryptionKey.GenerateMlKem(kem);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new SamlException("config", ex.Message, ex);
+        }
+        var signer = JwsSigningKey.FromPem(issuer.PrivateKeyPem);
+        var cert = XmlSigning.EncryptionCertificate(key, subject, signer, issuerSubject, days);
+        return new KeyPair(key.ExportPkcs8Pem(), cert.ExportCertificatePem(), cert, null!);
+    }
+
     internal static RSA LoadRsa(string pem)
     {
         try
@@ -168,6 +219,9 @@ public static class Keys
             throw new SamlException("config", "the private key or certificate cannot be read: " + ex.Message, ex);
         }
     }
+
+    internal static bool SamePublic(byte[] subjectPublicKeyInfo, X509Certificate2 cert) =>
+        cert.PublicKey.ExportSubjectPublicKeyInfo().AsSpan().SequenceEqual(subjectPublicKeyInfo);
 
     internal static bool SamePublic(RSA key, X509Certificate2 cert)
     {

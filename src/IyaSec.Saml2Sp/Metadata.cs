@@ -19,18 +19,26 @@ public sealed class IdpMetadata
 
 public static class SamlMetadata
 {
-    static readonly string[] EncryptionMethods =
-    {
-        "http://www.w3.org/2009/xmlenc11#aes256-gcm",
-        "http://www.w3.org/2009/xmlenc11#aes128-gcm",
-        "http://www.w3.org/2009/xmlenc11#rsa-oaep",
-        "http://www.w3.org/2001/04/xmlenc#rsa-oaep-mgf1p",
-    };
-
     public static IdpMetadata ReadIdpMetadata(string xml) => Read(xml, "");
 
     public static string MetadataDocument(Config cfg) =>
-        Write(cfg.EntityId, cfg.AcsUrl, cfg.Certificate, cfg.WantAssertionsSigned, cfg.NameIdFormat);
+        Write(cfg.EntityId, cfg.AcsUrl, cfg.Certificate, cfg.DecryptionKey, cfg.EncryptionCertificate, cfg.AllowCbcEncryption, cfg.WantAssertionsSigned, cfg.NameIdFormat);
+
+    /// <summary>
+    /// The <c>md:EncryptionMethod</c> URIs the encryption KeyDescriptor lists: exactly what
+    /// <see cref="XmlDecryption"/> accepts with this key (the AES-GCM content ciphers, AES-CBC only
+    /// when allowed, and the key's transport or KEM). iya-sts reads none of them (it chooses by the
+    /// certificate's key type) but other identity providers do.
+    /// </summary>
+    public static IReadOnlyList<string> EncryptionMethods(XmlDecryptionKey key, bool allowCbc) =>
+        XmlDecryption.GcmCiphers.Reverse().Concat(allowCbc ? XmlDecryption.CbcCiphers.Reverse() : Enumerable.Empty<string>()).Concat(XmlDecryption.KeyAlgorithms(key)).ToArray();
+
+    /// <summary>
+    /// Whether metadata carries a <c>use="encryption"</c> KeyDescriptor: for an RSA or ML-KEM key.
+    /// Not for an EC key: iya-sts refuses SP metadata with an EC encryption key (rcbj/iya-sts#2710),
+    /// so an EC key's certificate is registered as <c>samlEncryptionCertificate</c> by the operator.
+    /// </summary>
+    public static bool PublishesEncryptionKey(XmlDecryptionKey? key) => key != null && key.KeyType != "EC";
 
     internal static IdpMetadata Read(string xml, string entityId)
     {
@@ -131,16 +139,17 @@ public static class SamlMetadata
         return "-----BEGIN CERTIFICATE-----\n" + string.Join("\n", lines) + "\n-----END CERTIFICATE-----\n";
     }
 
-    static string Write(string entityId, string acsUrl, X509Certificate2 cert, bool wantAssertionsSigned, string nameIdFormat)
+    static string Write(string entityId, string acsUrl, X509Certificate2 cert, XmlDecryptionKey? decryptionKey, X509Certificate2? encryptionCert, bool allowCbc, bool wantAssertionsSigned, string nameIdFormat)
     {
-        var keyInfo = "<ds:KeyInfo><ds:X509Data><ds:X509Certificate>" + Keys.CertBody(cert) + "</ds:X509Certificate></ds:X509Data></ds:KeyInfo>";
-        var methods = new StringBuilder();
-        foreach (var method in EncryptionMethods)
-            methods.Append("\n      <md:EncryptionMethod Algorithm=\"").Append(method).Append("\"/>");
-        string Key(string use)
+        static string KeyInfo(X509Certificate2 certificate) => "<ds:KeyInfo><ds:X509Data><ds:X509Certificate>" + Keys.CertBody(certificate) + "</ds:X509Certificate></ds:X509Data></ds:KeyInfo>";
+        var signing = "    <md:KeyDescriptor use=\"signing\">\n      " + KeyInfo(cert) + "\n    </md:KeyDescriptor>";
+        var encryption = "";
+        if (PublishesEncryptionKey(decryptionKey) && encryptionCert != null)
         {
-            var extra = use == "encryption" ? methods.ToString() : "";
-            return "    <md:KeyDescriptor use=\"" + use + "\">\n      " + keyInfo + extra + "\n    </md:KeyDescriptor>";
+            var methods = new StringBuilder();
+            foreach (var method in EncryptionMethods(decryptionKey!, allowCbc))
+                methods.Append("\n      <md:EncryptionMethod Algorithm=\"").Append(method).Append("\"/>");
+            encryption = "\n    <md:KeyDescriptor use=\"encryption\">\n      " + KeyInfo(encryptionCert) + methods + "\n    </md:KeyDescriptor>";
         }
         var nameId = nameIdFormat.Length == 0 ? "" : "\n    <md:NameIDFormat>" + XmlUtil.Escape(nameIdFormat) + "</md:NameIDFormat>";
         var want = wantAssertionsSigned ? "true" : "false";
@@ -148,7 +157,7 @@ public static class SamlMetadata
         return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" +
                "<md:EntityDescriptor xmlns:md=\"" + XmlUtil.NsMd + "\" xmlns:ds=\"" + XmlUtil.NsDsig + "\" entityID=\"" + XmlUtil.Escape(entityId) + "\">\n" +
                "  <md:SPSSODescriptor protocolSupportEnumeration=\"" + XmlUtil.NsSamlp + "\" AuthnRequestsSigned=\"true\" WantAssertionsSigned=\"" + want + "\">\n" +
-               Key("signing") + "\n" + Key("encryption") + nameId + "\n" +
+               signing + encryption + nameId + "\n" +
                "    <md:AssertionConsumerService Binding=\"" + XmlUtil.BindingPost + "\" Location=\"" + acs + "\" index=\"0\" isDefault=\"true\"/>\n" +
                "    <md:AssertionConsumerService Binding=\"" + XmlUtil.BindingRedirect + "\" Location=\"" + acs + "\" index=\"1\"/>\n" +
                "    <md:AssertionConsumerService Binding=\"" + XmlUtil.BindingArtifact + "\" Location=\"" + acs + "\" index=\"2\"/>\n" +

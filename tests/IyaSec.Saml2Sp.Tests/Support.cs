@@ -103,7 +103,8 @@ static class World
     {
         key ??= Idp.PrivateKey;
         cert ??= Idp.Certificate;
-        return Canon.SignEnveloped(xml, id, key, cert);
+        var signer = JwsSigningKey.FromPem(key.ExportPkcs8PrivateKeyPem());
+        return Canon.SignEnveloped(xml, id, signer, XmlSigning.Find("rsa-sha256")!, cert);
     }
 
     public static (string Xml, string Id) SignedAssertion(string inResponseTo = "", string nameId = "", string audience = "", string recipient = "", int notOnOrAfterMs = 0, bool hasExpiry = false, string issuer = "", string extra = "")
@@ -208,7 +209,7 @@ static class World
     public static string RedirectResponseQuery(string xml, string relay, RSA? key = null)
     {
         key ??= Idp.PrivateKey;
-        return Bindings.RedirectQuery("SAMLResponse", xml, relay, key);
+        return Bindings.RedirectQuery("SAMLResponse", xml, relay, JwsSigningKey.FromPem(key.ExportPkcs8PrivateKeyPem()), XmlSigning.Find("rsa-sha256")!);
     }
 
     public static string ArtifactFor(string entity = "")
@@ -325,6 +326,9 @@ sealed class ArsServer : IDisposable
     readonly object _gate = new();
     readonly Dictionary<string, string> _store = new();
     public readonly List<string> Resolved = new();
+    /// <summary>Checks a received ArtifactResolve's signature (the SP's RSA certificate by default).</summary>
+    public Func<string, bool>? Check { get; set; }
+    public readonly List<string> Received = new();
     public string Url { get; }
     readonly LoopServer _server;
 
@@ -355,8 +359,8 @@ sealed class ArsServer : IDisposable
                 resolveId = XmlUtil.AttrOr(body, "ID");
                 var arts = XmlUtil.Children(body, XmlUtil.NsSamlp, "Artifact");
                 if (arts.Count > 0) artifact = XmlUtil.IterText(arts[0]).Trim();
-                var signed = Canon.VerifySigned(body, new[] { World.Sp.Certificate }, "the ArtifactResolve");
-                ok = signed != null;
+                lock (_gate) Received.Add(raw);
+                ok = Check != null ? Check(raw) : Canon.VerifySigned(body, new[] { World.Sp.Certificate }, "the ArtifactResolve") != null;
             }
         }
         catch

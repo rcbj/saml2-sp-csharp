@@ -13,9 +13,20 @@ public sealed class Config
 {
     public string EntityId { get; init; } = "";
     public string AcsUrl { get; init; } = "";
+    /// <summary>The signing key when it is RSA; null for an EC, ML-DSA or SLH-DSA key (see <see cref="SigningKey"/>).</summary>
     public RSA PrivateKey { get; init; } = null!;
     public string PrivateKeyPem { get; init; } = "";
     public X509Certificate2 Certificate { get; init; } = null!;
+    /// <summary>The service provider's signing key (<c>privateKey</c>): RSA, EC P-256/384/521, ML-DSA or SLH-DSA.</summary>
+    public JwsSigningKey SigningKey { get; init; } = null!;
+    /// <summary>The SignatureMethod of every AuthnRequest and ArtifactResolve (<c>signatureAlgorithm</c>, or the key's default).</summary>
+    public XmlSigning.Method SignatureMethod { get; init; } = null!;
+    /// <summary>The key that decrypts encrypted assertions, NameIDs and attributes: <c>encryptionKey</c>, or <c>privateKey</c> when it is RSA or EC; null for none.</summary>
+    public XmlDecryptionKey? DecryptionKey { get; init; }
+    /// <summary>The certificate of <see cref="DecryptionKey"/>, published in metadata as <c>use="encryption"</c> when RSA or ML-KEM.</summary>
+    public X509Certificate2? EncryptionCertificate { get; init; }
+    /// <summary>Whether AES-CBC content is accepted (<c>allowCbcEncryption</c>, default false).</summary>
+    public bool AllowCbcEncryption { get; init; }
     public string CertificatePem { get; init; } = "";
     public string IdpMetadata { get; init; } = "";
     public string RequestBinding { get; init; } = "redirect";
@@ -53,23 +64,25 @@ public static class ConfigFile
                 throw new SamlException("config", "privateKey and certificate are required: every AuthnRequest is signed");
             var keyPem = Material(keyText, basePath, "privateKey");
             var certPem = Material(certText, basePath, "certificate");
-            RSA privateKey;
-            X509Certificate2 certificate;
+            JwsSigningKey signer;
             try
             {
-                privateKey = Keys.LoadRsa(keyPem);
-                certificate = Keys.LoadCertificate(certPem);
+                signer = JwsSigningKey.FromPem(keyPem);
             }
-            catch (SamlException ex) when (ex.Message.StartsWith("the private key is ", StringComparison.Ordinal) || ex.Message.Contains("cannot be read", StringComparison.Ordinal))
+            catch (ArgumentException ex)
             {
-                throw;
+                throw new SamlException("config", "the private key cannot be read: " + ex.Message, ex);
             }
-            catch (SamlException ex)
-            {
-                throw new SamlException("config", "the private key or certificate cannot be read: " + (ex.InnerException?.Message ?? ex.Message), ex);
-            }
-            if (!Keys.SamePublic(privateKey, certificate))
+            var certificate = Keys.LoadCertificate(certPem);
+            if (!Keys.SamePublic(signer.SubjectPublicKeyInfo(), certificate))
                 throw new SamlException("config", "the certificate is not for the private key");
+            var signatureAlgorithm = config.TryGetValue("signatureAlgorithm", out var algRaw) ? algRaw : null;
+            if (signatureAlgorithm != null && signatureAlgorithm is not string)
+                throw new SamlException("config", "signatureAlgorithm must be a string such as ml-dsa-65 or rsa-sha256");
+            var method = XmlSigning.Choose(signer, signatureAlgorithm as string);
+            var (decryptionKey, encryptionCertificate) = EncryptionKey(config, basePath, signer, certificate);
+            if (BoolOr(config, "wantAssertionsEncrypted", false) && decryptionKey == null)
+                throw new SamlException("config", "wantAssertionsEncrypted needs a key to decrypt with: the " + signer.Describe() + " signing key cannot, so set encryptionKey and encryptionCertificate");
             if (!config.TryGetValue("idpMetadata", out var metaRaw) || metaRaw is not string idpMeta || idpMeta.Trim().Length == 0)
                 throw new SamlException("config", "idpMetadata is required");
             idpMeta = Expand(idpMeta.Trim());
@@ -95,9 +108,14 @@ public static class ConfigFile
             {
                 EntityId = entity,
                 AcsUrl = acs,
-                PrivateKey = privateKey,
-                PrivateKeyPem = privateKey.ExportPkcs8PrivateKeyPem(),
+                PrivateKey = signer.Rsa!,
+                PrivateKeyPem = signer.ExportPkcs8Pem(),
                 Certificate = certificate,
+                SigningKey = signer,
+                SignatureMethod = method,
+                DecryptionKey = decryptionKey,
+                EncryptionCertificate = encryptionCertificate,
+                AllowCbcEncryption = BoolOr(config, "allowCbcEncryption", false),
                 CertificatePem = certificate.ExportCertificatePem(),
                 IdpMetadata = idpMeta,
                 ClockSkewMs = (long)(int)skew * 1000,
@@ -117,6 +135,39 @@ public static class ConfigFile
             return resolved;
         }
         throw new SamlException("config", "entityId is required");
+    }
+
+    // encryptionKey and encryptionCertificate (both or neither): RSA, EC P-256/384/521 or ML-KEM.
+    // Without them an RSA or EC signing key also decrypts, as before; an ML-DSA or SLH-DSA key cannot.
+    static (XmlDecryptionKey? Key, X509Certificate2? Certificate) EncryptionKey(IReadOnlyDictionary<string, object?> config, string basePath, JwsSigningKey signer, X509Certificate2 certificate)
+    {
+        var hasKey = config.TryGetValue("encryptionKey", out var keyRaw) && keyRaw != null;
+        var hasCert = config.TryGetValue("encryptionCertificate", out var certRaw) && certRaw != null;
+        if (hasKey || hasCert)
+        {
+            if (keyRaw is not string keyText || certRaw is not string certText)
+                throw new SamlException("config", "encryptionKey and encryptionCertificate go together, and each is PEM text or a file");
+            XmlDecryptionKey key;
+            try
+            {
+                key = XmlDecryptionKey.FromPem(Material(keyText, basePath, "encryptionKey"));
+            }
+            catch (ArgumentException ex)
+            {
+                throw new SamlException("config", "encryptionKey cannot be read: " + ex.Message, ex);
+            }
+            catch (CryptographicException ex)
+            {
+                throw new SamlException("config", "encryptionKey cannot be read: " + ex.Message, ex);
+            }
+            var cert = Keys.LoadCertificate(Material(certText, basePath, "encryptionCertificate"));
+            if (!key.Matches(cert))
+                throw new SamlException("config", "encryptionCertificate is not for encryptionKey");
+            return (key, cert);
+        }
+        if (signer.Rsa != null) return (XmlDecryptionKey.FromRsa(signer.Rsa), certificate);
+        if (signer.Ec != null && signer.Curve is "P-256" or "P-384" or "P-521") return (XmlDecryptionKey.FromEc(signer.Ec), certificate);
+        return (null, null);
     }
 
     public static Dictionary<string, object?> ParseObject(string json)

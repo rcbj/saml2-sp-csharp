@@ -60,14 +60,14 @@ public static class Bindings
         }
     }
 
-    internal static string RedirectQuery(string param, string xml, string? relayState, RSA key)
+    internal static string RedirectQuery(string param, string xml, string? relayState, JwsSigningKey key, XmlSigning.Method method)
     {
         var encoded = Convert.ToBase64String(DeflateRaw(Encoding.UTF8.GetBytes(xml)));
         var parts = new List<string> { param + "=" + UriEscape(encoded) };
         if (relayState != null) parts.Add("RelayState=" + UriEscape(relayState));
-        parts.Add("SigAlg=" + UriEscape(XmlUtil.RsaSha256));
+        parts.Add("SigAlg=" + UriEscape(method.Uri));
         var signed = string.Join("&", parts);
-        var sig = key.SignData(Encoding.UTF8.GetBytes(signed), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var sig = XmlSigning.Sign(key, method, Encoding.UTF8.GetBytes(signed));
         return signed + "&Signature=" + UriEscape(Convert.ToBase64String(sig));
     }
 
@@ -122,12 +122,11 @@ public static class Bindings
         if (!raw.ContainsKey("Signature"))
             return new RedirectMessage { Xml = Encoding.UTF8.GetString(inflated), RelayState = relay, Signed = false };
         var sigAlg = raw.TryGetValue("SigAlg", out var rawAlg) ? UriUnescape(rawAlg) : "";
-        if (sigAlg != XmlUtil.RsaSha256 && sigAlg != XmlUtil.RsaSha384 && sigAlg != XmlUtil.RsaSha512)
+        if (SignatureAlgorithms.XmlMethodOf(sigAlg) == null)
         {
             var shown = sigAlg.Length == 0 ? "(no SigAlg)" : sigAlg;
-            throw new SamlException("signature", "the query is signed with " + shown + ", which is refused");
+            throw new SamlException("signature", "the query is signed with " + shown + ", which is refused (accepted: " + string.Join(", ", SignatureAlgorithms.Xml.Select(m => m.Name)) + "; SHA-1 is not accepted)");
         }
-        var hash = sigAlg == XmlUtil.RsaSha512 ? HashAlgorithmName.SHA512 : sigAlg == XmlUtil.RsaSha384 ? HashAlgorithmName.SHA384 : HashAlgorithmName.SHA256;
         var signedParts = new List<string> { param + "=" + message };
         if (raw.ContainsKey("RelayState")) signedParts.Add("RelayState=" + raw["RelayState"]);
         signedParts.Add("SigAlg=" + raw["SigAlg"]);
@@ -141,10 +140,11 @@ public static class Bindings
         {
             throw new SamlException("signature", "the query string signature does not verify against the identity provider's certificate", ex);
         }
+        // The same method dispatch as XML signatures: the key must be the kind the method names,
+        // RSA at least SignatureAlgorithms.MinRsaBits, ECDSA P-256 or stronger.
         foreach (var cert in certs)
         {
-            using var pub = cert.GetRSAPublicKey();
-            if (pub != null && pub.VerifyData(data, sigBytes, hash, RSASignaturePadding.Pkcs1))
+            if (SignatureAlgorithms.VerifyXml(sigAlg, cert, data, sigBytes))
                 return new RedirectMessage { Xml = Encoding.UTF8.GetString(inflated), RelayState = relay, Signed = true };
         }
         throw new SamlException("signature", "the query string signature does not verify against the identity provider's certificate");

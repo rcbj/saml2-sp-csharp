@@ -32,17 +32,17 @@ static class Artifact
         return new Parsed { EndpointIndex = raw[2] << 8 | raw[3], SourceId = source };
     }
 
-    internal static (string Xml, XmlElement Response) Resolve(string artifact, string entityId, string idpEntityId, IReadOnlyDictionary<int, string> services, string firstArs, IReadOnlyList<X509Certificate2> certs, RSA key, X509Certificate2 certificate, TlsOptions? tls)
+    internal static (string Xml, XmlElement Response) Resolve(string artifact, string entityId, string idpEntityId, IReadOnlyDictionary<int, string> services, string firstArs, IReadOnlyList<X509Certificate2> certs, JwsSigningKey key, XmlSigning.Method method, X509Certificate2 certificate, TlsOptions? tls)
     {
-        var (location, envelope, elementId) = Prepare(artifact, entityId, idpEntityId, services, firstArs, key, certificate);
+        var (location, envelope, elementId) = Prepare(artifact, entityId, idpEntityId, services, firstArs, key, method, certificate);
         var answer = HttpSend.Send(location, "POST", SoapHeaders(), envelope, tls, "artifact");
         return Read(answer, elementId, idpEntityId, certs);
     }
 
     /// <summary><see cref="Resolve"/> with the SOAP exchange awaited.</summary>
-    internal static async Task<(string Xml, XmlElement Response)> ResolveAsync(string artifact, string entityId, string idpEntityId, IReadOnlyDictionary<int, string> services, string firstArs, IReadOnlyList<X509Certificate2> certs, RSA key, X509Certificate2 certificate, TlsOptions? tls, CancellationToken cancel)
+    internal static async Task<(string Xml, XmlElement Response)> ResolveAsync(string artifact, string entityId, string idpEntityId, IReadOnlyDictionary<int, string> services, string firstArs, IReadOnlyList<X509Certificate2> certs, JwsSigningKey key, XmlSigning.Method method, X509Certificate2 certificate, TlsOptions? tls, CancellationToken cancel)
     {
-        var (location, envelope, elementId) = Prepare(artifact, entityId, idpEntityId, services, firstArs, key, certificate);
+        var (location, envelope, elementId) = Prepare(artifact, entityId, idpEntityId, services, firstArs, key, method, certificate);
         var answer = await HttpSend.SendAsync(location, "POST", SoapHeaders(), envelope, tls, "artifact", cancel).ConfigureAwait(false);
         return Read(answer, elementId, idpEntityId, certs);
     }
@@ -54,7 +54,7 @@ static class Artifact
         ["accept"] = "text/xml",
     };
 
-    static (string Location, string Envelope, string ElementId) Prepare(string artifact, string entityId, string idpEntityId, IReadOnlyDictionary<int, string> services, string firstArs, RSA key, X509Certificate2 certificate)
+    static (string Location, string Envelope, string ElementId) Prepare(string artifact, string entityId, string idpEntityId, IReadOnlyDictionary<int, string> services, string firstArs, JwsSigningKey key, XmlSigning.Method method, X509Certificate2 certificate)
     {
         var parsed = Parse(artifact);
         var sum = SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(idpEntityId));
@@ -66,7 +66,7 @@ static class Artifact
             throw new SamlException("artifact", "the identity provider's metadata has no SOAP ArtifactResolutionService with index " + parsed.EndpointIndex);
         var elementId = Ids.New();
         var unsigned = "<samlp:ArtifactResolve xmlns:samlp=\"" + XmlUtil.NsSamlp + "\" xmlns:saml=\"" + XmlUtil.NsSaml + "\" ID=\"" + elementId + "\" Version=\"2.0\" IssueInstant=\"" + Ids.Iso(default) + "\" Destination=\"" + XmlUtil.Escape(location) + "\"><saml:Issuer>" + XmlUtil.Escape(entityId) + "</saml:Issuer><samlp:Artifact>" + XmlUtil.Escape(artifact) + "</samlp:Artifact></samlp:ArtifactResolve>";
-        var signed = Canon.SignEnveloped(unsigned, elementId, key, certificate);
+        var signed = Canon.SignEnveloped(unsigned, elementId, key, method, certificate);
         var envelope = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><soap:Envelope xmlns:soap=\"" + XmlUtil.NsSoap + "\"><soap:Body>" + signed + "</soap:Body></soap:Envelope>";
         return (location, envelope, elementId);
     }

@@ -10,13 +10,6 @@ namespace IyaSec.Saml;
 
 static class Canon
 {
-    static readonly Dictionary<string, HashAlgorithmName> SignatureAlgs = new()
-    {
-        [XmlUtil.RsaSha256] = HashAlgorithmName.SHA256,
-        [XmlUtil.RsaSha384] = HashAlgorithmName.SHA384,
-        [XmlUtil.RsaSha512] = HashAlgorithmName.SHA512,
-    };
-
     static readonly Dictionary<string, HashAlgorithmName> DigestAlgs = new()
     {
         [SignedXml.XmlDsigSHA256Url] = HashAlgorithmName.SHA256,
@@ -24,15 +17,19 @@ static class Canon
         [SignedXml.XmlDsigSHA512Url] = HashAlgorithmName.SHA512,
     };
 
-    internal static string SignEnveloped(string xml, string elementId, RSA key, X509Certificate2 cert)
+    /// <summary>
+    /// Signs the element with ID <paramref name="elementId"/> with an enveloped signature: exclusive
+    /// C14N, the method's Reference digest, and the SignatureMethod <paramref name="method"/>.
+    /// </summary>
+    internal static string SignEnveloped(string xml, string elementId, JwsSigningKey key, XmlSigning.Method method, X509Certificate2 cert)
     {
         var root = XmlUtil.Parse(xml, "the message to sign");
         var target = XmlUtil.ElementById(root, elementId) ?? throw new SamlException("signature", "no element has ID " + elementId);
-        var digest = Convert.ToBase64String(Hash(HashAlgorithmName.SHA256, Exclusive(target)));
-        var signature = SignatureElement(root.OwnerDocument!, elementId, digest, cert);
+        var digest = Convert.ToBase64String(Hash(method.Hash, Exclusive(target)));
+        var signature = SignatureElement(root.OwnerDocument!, elementId, digest, method, cert);
         InsertAfterIssuer(target, signature);
         var signedInfo = XmlUtil.Children(signature, XmlUtil.NsDsig, "SignedInfo")[0];
-        var value = key.SignData(Exclusive(signedInfo), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var value = XmlSigning.Sign(key, method, Exclusive(signedInfo));
         XmlUtil.Children(signature, XmlUtil.NsDsig, "SignatureValue")[0].InnerText = Convert.ToBase64String(value);
         return root.OuterXml;
     }
@@ -52,8 +49,8 @@ static class Canon
         if (!AllowedC14N(c14n))
             throw new SamlException("signature", what + "'s signature uses the canonicalization " + OrNone(c14n) + ", which is refused");
         var sigAlg = AlgorithmOf(signedInfo, "SignatureMethod");
-        if (!SignatureAlgs.TryGetValue(sigAlg, out var hash))
-            throw new SamlException("signature", what + "'s signature uses " + OrNone(sigAlg) + ", which is refused (SHA-1 and non-RSA algorithms are not accepted)");
+        if (SignatureAlgorithms.XmlMethodOf(sigAlg) == null)
+            throw new SamlException("signature", what + "'s signature uses " + OrNone(sigAlg) + ", which is refused (accepted: " + string.Join(", ", SignatureAlgorithms.Xml.Select(m => m.Name)) + "; SHA-1 is not accepted)");
         var refs = XmlUtil.Children(signedInfo, XmlUtil.NsDsig, "Reference");
         if (refs.Count != 1)
             throw new SamlException("signature", what + "'s signature has " + refs.Count + " references; exactly one is accepted");
@@ -89,9 +86,7 @@ static class Canon
         var verified = false;
         foreach (var cert in certs)
         {
-            using var pub = cert.GetRSAPublicKey();
-            if (pub == null) continue;
-            if (pub.VerifyData(signedBytes, sigBytes, hash, RSASignaturePadding.Pkcs1))
+            if (SignatureAlgorithms.VerifyXml(sigAlg, cert, signedBytes, sigBytes))
             {
                 verified = true;
                 break;
@@ -173,14 +168,61 @@ static class Canon
             SignedXml.XmlDsigC14NWithCommentsTransformUrl => new XmlDsigC14NWithCommentsTransform(),
             _ => throw new SamlException("signature", "the signature uses the canonicalization " + OrNone(algorithm) + ", which is refused"),
         };
+        var inclusive = algorithm is SignedXml.XmlDsigC14NTransformUrl or SignedXml.XmlDsigC14NWithCommentsTransformUrl;
         var doc = new XmlDocument { PreserveWhitespace = true };
-        doc.LoadXml(element.OuterXml);
+        doc.LoadXml(inclusive ? InContext(element) : element.OuterXml);
         transform.LoadInput(doc);
         using var stream = (Stream)transform.GetOutput()!;
         if (stream.CanSeek) stream.Position = 0;
         using var copy = new MemoryStream();
         stream.CopyTo(copy);
         return copy.ToArray();
+    }
+
+    const string NsXmlns = "http://www.w3.org/2000/xmlns/";
+    const string NsXml = "http://www.w3.org/XML/1998/namespace";
+
+    /// <summary>
+    /// The element as inclusive Canonical XML 1.0 sees it inside its document (a document subset
+    /// whose apex is the element): its namespace axis holds every namespace in scope from its
+    /// ancestors, so their declarations are put on the copy (the nearest ancestor's wins; the
+    /// element's own declarations win over all), and the xml:* attributes of its ancestors are
+    /// inherited (C14N 1.0 section 2.4) unless the element has its own. An empty default namespace
+    /// in scope is no namespace and is not declared.
+    /// </summary>
+    static string InContext(XmlElement element)
+    {
+        var holder = new XmlDocument { PreserveWhitespace = true };
+        var copy = (XmlElement)holder.ImportNode(element, true);
+        holder.AppendChild(copy);
+        var declared = new HashSet<string>(StringComparer.Ordinal);
+        var inherited = new HashSet<string>(StringComparer.Ordinal);
+        foreach (XmlAttribute attr in element.Attributes)
+        {
+            if (attr.NamespaceURI == NsXmlns) declared.Add(attr.Prefix.Length == 0 ? "" : attr.LocalName);
+            else if (attr.NamespaceURI == NsXml) inherited.Add(attr.LocalName);
+        }
+        for (var node = element.ParentNode as XmlElement; node != null; node = node.ParentNode as XmlElement)
+        {
+            foreach (XmlAttribute attr in node.Attributes)
+            {
+                if (attr.NamespaceURI == NsXmlns)
+                {
+                    var prefix = attr.Prefix.Length == 0 ? "" : attr.LocalName;
+                    if (!declared.Add(prefix) || attr.Value.Length == 0) continue;
+                    var made = prefix.Length == 0 ? holder.CreateAttribute("xmlns", NsXmlns) : holder.CreateAttribute("xmlns", prefix, NsXmlns);
+                    made.Value = attr.Value;
+                    copy.Attributes.Append(made);
+                }
+                else if (attr.NamespaceURI == NsXml && inherited.Add(attr.LocalName))
+                {
+                    var made = holder.CreateAttribute("xml", attr.LocalName, NsXml);
+                    made.Value = attr.Value;
+                    copy.Attributes.Append(made);
+                }
+            }
+        }
+        return holder.OuterXml;
     }
 
     static byte[] Hash(HashAlgorithmName name, byte[] data) => name.Name switch
@@ -216,15 +258,15 @@ static class Canon
     static string OrNone(string value) => value.Length == 0 ? "(none)" : value;
     static string OrNothing(string value) => value.Length == 0 ? "(nothing)" : value;
 
-    static XmlElement SignatureElement(XmlDocument doc, string elementId, string digest, X509Certificate2 cert)
+    static XmlElement SignatureElement(XmlDocument doc, string elementId, string digest, XmlSigning.Method method, X509Certificate2 cert)
     {
         var xml = "<ds:Signature xmlns:ds=\"" + SignedXml.XmlDsigNamespaceUrl + "\"><ds:SignedInfo xmlns:ds=\"" + SignedXml.XmlDsigNamespaceUrl + "\">" +
                   "<ds:CanonicalizationMethod Algorithm=\"" + SignedXml.XmlDsigExcC14NTransformUrl + "\"></ds:CanonicalizationMethod>" +
-                  "<ds:SignatureMethod Algorithm=\"" + SignedXml.XmlDsigRSASHA256Url + "\"></ds:SignatureMethod>" +
+                  "<ds:SignatureMethod Algorithm=\"" + method.Uri + "\"></ds:SignatureMethod>" +
                   "<ds:Reference URI=\"#" + elementId + "\"><ds:Transforms>" +
                   "<ds:Transform Algorithm=\"" + SignedXml.XmlDsigEnvelopedSignatureTransformUrl + "\"></ds:Transform>" +
                   "<ds:Transform Algorithm=\"" + SignedXml.XmlDsigExcC14NTransformUrl + "\"></ds:Transform></ds:Transforms>" +
-                  "<ds:DigestMethod Algorithm=\"" + SignedXml.XmlDsigSHA256Url + "\"></ds:DigestMethod>" +
+                  "<ds:DigestMethod Algorithm=\"" + method.DigestUri + "\"></ds:DigestMethod>" +
                   "<ds:DigestValue>" + digest + "</ds:DigestValue></ds:Reference></ds:SignedInfo>" +
                   "<ds:SignatureValue></ds:SignatureValue><ds:KeyInfo><ds:X509Data><ds:X509Certificate>" +
                   Keys.CertBody(cert) + "</ds:X509Certificate></ds:X509Data></ds:KeyInfo></ds:Signature>";
