@@ -440,7 +440,7 @@ public class ConcurrencyTests
                     var form = "SAMLResponse=" + Uri.EscapeDataString(Convert.ToBase64String(Encoding.UTF8.GetBytes(ResponseFor("demo-user-" + k, ""))));
                     using var posted = await client.PostAsync(origin + "/saml/acs", new StringContent(form, Encoding.UTF8, "application/x-www-form-urlencoded"));
                     Assert.Equal(HttpStatusCode.SeeOther, posted.StatusCode);
-                    var sid = posted.Headers.GetValues("Set-Cookie").Select(c => c.Split(';')[0]).First(c => c.StartsWith("sid=", StringComparison.Ordinal));
+                    var sid = posted.Headers.GetValues("Set-Cookie").Select(c => c.Split(';')[0]).First(c => c.StartsWith("saml2_sp_csharp_sid=", StringComparison.Ordinal));
                     return sid;
                 }));
                 Assert.Equal(Users, cookies.Distinct().Count());
