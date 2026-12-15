@@ -11,6 +11,10 @@ using IyaSec.IyaPep;
 #endif
 using IyaSec.Saml;
 
+// Browsers do not separate cookies by port, so two demos on one host must not share a cookie
+// name: each of this demo's is named after the repository.
+const string SessionCookie = "saml2_sp_csharp_sid";
+const string PendingCookie = "saml2_sp_csharp_pending";
 const long SessionMs = 8 * 60 * 60 * 1000;
 
 var port = 3000;
@@ -594,7 +598,7 @@ void Login(HttpListenerContext ctx)
         WritePage(ctx, "Sign-in", "<h1>Sign-in failed</h1><p class=\"problem\">" + WebUtility.HtmlEncode(ex.Message) + "</p>", 400);
         return;
     }
-    SetCookie(ctx, "saml_pending", Seal(new Dictionary<string, object?> { ["ids"] = new List<string> { req.Id } }), AcsPath(sp), 600, "None");
+    SetCookie(ctx, PendingCookie, Seal(new Dictionary<string, object?> { ["ids"] = new List<string> { req.Id } }), AcsPath(sp), 600, "None");
     if (req.Binding == "redirect")
     {
         ctx.Response.Headers.Add("referrer-policy", "no-referrer");
@@ -625,7 +629,7 @@ void Acs(HttpListenerContext ctx)
         if (raw.Length > 512 * 1024) raw = raw[..(512 * 1024)];
         body = raw;
     }
-    var pending = Unseal(CookieValue(ctx.Request, "saml_pending"));
+    var pending = Unseal(CookieValue(ctx.Request, PendingCookie));
     var ids = new List<string>();
     if (pending != null && pending.TryGetValue("ids", out var list) && list is List<object?> items)
         foreach (var item in items)
@@ -635,7 +639,7 @@ void Acs(HttpListenerContext ctx)
     try { login = sp.Acs(ctx.Request.HttpMethod, rawUrl, body, ids); }
     catch (Exception ex)
     {
-        SetCookie(ctx, "saml_pending", "", AcsPath(sp), 0, "None");
+        SetCookie(ctx, PendingCookie, "", AcsPath(sp), 0, "None");
         WritePage(ctx, "Sign-in failed", "<h1>Sign-in failed</h1><p class=\"problem\">" + WebUtility.HtmlEncode(ex.Message) + "</p><p><a href=\"/\">Start again</a></p>", 400);
         return;
     }
@@ -645,8 +649,8 @@ void Acs(HttpListenerContext ctx)
     lock (sessionsGate) sessions[sid] = new Held { Login = login, Expires = until };
     receiver?.Track(sid, login, until);
     Console.WriteLine("signed in " + login.NameId + " by " + login.Binding + " (assertion " + login.AssertionId + ")");
-    SetCookie(ctx, "saml_pending", "", AcsPath(sp), 0, "None");
-    SetCookie(ctx, "sid", sid, "/", (int)Math.Max(0, (until - DateTimeOffset.UtcNow).TotalSeconds), "Lax");
+    SetCookie(ctx, PendingCookie, "", AcsPath(sp), 0, "None");
+    SetCookie(ctx, SessionCookie, sid, "/", (int)Math.Max(0, (until - DateTimeOffset.UtcNow).TotalSeconds), "Lax");
     ctx.Response.StatusCode = 303;
     ctx.Response.RedirectLocation = "/";
     ctx.Response.Close();
@@ -654,13 +658,13 @@ void Acs(HttpListenerContext ctx)
 
 void Logout(HttpListenerContext ctx)
 {
-    var sid = CookieValue(ctx.Request, "sid");
+    var sid = CookieValue(ctx.Request, SessionCookie);
     if (sid.Length > 0)
     {
         lock (sessionsGate) sessions.Remove(sid);
         receiver?.Untrack(sid);
     }
-    SetCookie(ctx, "sid", "", "/", 0, "Lax");
+    SetCookie(ctx, SessionCookie, "", "/", 0, "Lax");
     ctx.Response.StatusCode = 303;
     ctx.Response.RedirectLocation = "/";
     ctx.Response.Close();
@@ -668,7 +672,7 @@ void Logout(HttpListenerContext ctx)
 
 Held? CurrentSession(HttpListenerRequest request)
 {
-    var sid = CookieValue(request, "sid");
+    var sid = CookieValue(request, SessionCookie);
     if (sid.Length == 0) return null;
     lock (sessionsGate)
     {
@@ -974,7 +978,7 @@ void Protected(HttpListenerContext ctx, string action, string resourceType, stri
         else
         {
             var access = Access.Of(action, resourceType, resourceId);
-            var sid = CookieValue(ctx.Request, "sid");
+            var sid = CookieValue(ctx.Request, SessionCookie);
             decision = receiver != null
                 ? sp.DecideSession(receiver.SessionIndex, sid, current.Login, access)
                 : sp.Decide(current.Login, access);
