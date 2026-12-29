@@ -25,7 +25,7 @@ namespace IyaSec.Saml;
 /// consumed), and <see cref="StrictSignedXml"/> resolves that Reference to that element and to
 /// nothing else, and only when exactly one element of the document carries the ID under any of the
 /// names SignedXml looks for (<c>Id</c>, <c>id</c>, <c>ID</c>).
-/// This file is the same in saml2-sp-csharp and wsfed-caep-csharp.
+/// wsfed-caep-csharp does the same with its public SamlSignedXml and SignedInfoDescription.
 /// </summary>
 public static class XmlSignatureProviders
 {
@@ -212,12 +212,16 @@ public static class XmlSignatureProviders
         }
     }
 
-    abstract class IyaDescription : SignatureDescription
+    /// <summary>
+    /// A SignatureDescription of this library for an Iya SignatureMethod. Public only because
+    /// CryptoConfig registers public types; SignedXml creates them, nothing else should.
+    /// </summary>
+    public abstract class IyaDescription : SignatureDescription
     {
     }
 
     /// <summary>ECDSA (RFC 9231), the SignatureValue raw r || s (XML Signature 1.1); DER is also read.</summary>
-    abstract class EcdsaDescription : IyaDescription
+    public abstract class EcdsaDescription : IyaDescription
     {
         readonly HashAlgorithmName hash;
 
@@ -240,17 +244,17 @@ public static class XmlSignatureProviders
         public override AsymmetricSignatureFormatter CreateFormatter(AsymmetricAlgorithm key) => new EcdsaFormatter((ECDsa)key);
     }
 
-    sealed class EcdsaSha256Description : EcdsaDescription
+    public sealed class EcdsaSha256Description : EcdsaDescription
     {
         public EcdsaSha256Description() : base(HashAlgorithmName.SHA256) { }
     }
 
-    sealed class EcdsaSha384Description : EcdsaDescription
+    public sealed class EcdsaSha384Description : EcdsaDescription
     {
         public EcdsaSha384Description() : base(HashAlgorithmName.SHA384) { }
     }
 
-    sealed class EcdsaSha512Description : EcdsaDescription
+    public sealed class EcdsaSha512Description : EcdsaDescription
     {
         public EcdsaSha512Description() : base(HashAlgorithmName.SHA512) { }
     }
@@ -299,7 +303,7 @@ public static class XmlSignatureProviders
     }
 
     /// <summary>ML-DSA or SLH-DSA, pure, empty context, by the URIs of draft-eastlake-rfc9231bis-xmlsec-uris-11.</summary>
-    abstract class PureDescription : IyaDescription
+    public abstract class PureDescription : IyaDescription
     {
         readonly string uri;
 
@@ -316,27 +320,27 @@ public static class XmlSignatureProviders
         public override AsymmetricSignatureFormatter CreateFormatter(AsymmetricAlgorithm key) => new PureFormatter((IyaXmlKey)key);
     }
 
-    sealed class MlDsa44Description : PureDescription
+    public sealed class MlDsa44Description : PureDescription
     {
         public MlDsa44Description() : base(More2026 + "ml-dsa-44") { }
     }
 
-    sealed class MlDsa65Description : PureDescription
+    public sealed class MlDsa65Description : PureDescription
     {
         public MlDsa65Description() : base(More2026 + "ml-dsa-65") { }
     }
 
-    sealed class MlDsa87Description : PureDescription
+    public sealed class MlDsa87Description : PureDescription
     {
         public MlDsa87Description() : base(More2026 + "ml-dsa-87") { }
     }
 
-    sealed class SlhDsaSha2Description : PureDescription
+    public sealed class SlhDsaSha2Description : PureDescription
     {
         public SlhDsaSha2Description() : base(More2026 + "slh-dsa-sha2-128s") { }
     }
 
-    sealed class SlhDsaShakeDescription : PureDescription
+    public sealed class SlhDsaShakeDescription : PureDescription
     {
         public SlhDsaShakeDescription() : base(More2026 + "slh-dsa-shake-128s") { }
     }
