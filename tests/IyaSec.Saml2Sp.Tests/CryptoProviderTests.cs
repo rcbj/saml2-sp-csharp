@@ -89,6 +89,41 @@ public class CryptoProviderTests
     }
 
     /// <summary>
+    /// Base64url segments are decoded strictly (RFC 7515 section 2): a last character whose unused
+    /// bits are not zero names the same octets, and is refused for Standard and Iya rows alike.
+    /// </summary>
+    [Theory]
+    [InlineData("RS256")]
+    [InlineData("ES256")]
+    [InlineData("EdDSA-ed25519")]
+    [InlineData("ML-DSA-44")]
+    public void Base64UrlSegmentsAreDecodedStrictly(string name)
+    {
+        var node = JsonNode.Parse(File.ReadAllText(Path.Combine(Vectors, "jws", name + ".json")))!.AsObject();
+        var keys = ((List<object?>)JsonMaps.Parse(node["jwks"]!["keys"]!.ToJsonString())!).Select(key => (Dictionary<string, object?>)key!).ToList();
+        var token = (string)node["token"]!;
+        Jws.VerifyCompact(token, keys);
+        var parts = token.Split('.');
+        Assert.NotNull(NonCanonical(parts[2]));
+        for (var index = 0; index < 3; index++)
+        {
+            var altered = NonCanonical(parts[index]);
+            if (altered == null) continue;
+            var copy = (string[])parts.Clone();
+            copy[index] = altered;
+            World.Rejects(() => Jws.VerifyCompact(string.Join('.', copy), keys), "signature", "not base64url");
+        }
+    }
+
+    /// <summary>The segment with its last character's unused low bit set, or null when it has no unused bits.</summary>
+    internal static string? NonCanonical(string segment)
+    {
+        const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        if (segment.Length % 4 == 0) return null;
+        return segment[..^1] + alphabet[alphabet.IndexOf(segment[^1]) ^ 1];
+    }
+
+    /// <summary>
     /// SignedXml's CryptoConfig registrations and Microsoft.IdentityModel's factory are process-wide:
     /// many threads, released together, verify JWS and XML signatures of Standard and Iya rows and
     /// decrypt, each getting its own verdict.

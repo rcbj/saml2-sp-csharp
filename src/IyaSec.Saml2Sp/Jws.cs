@@ -2,14 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace IyaSec.Saml;
 
 public static class Jws
 {
-    static readonly Regex B64Url = new("^[A-Za-z0-9_-]*$", RegexOptions.Compiled);
-
     public static (Dictionary<string, object?> Header, Dictionary<string, object?> Payload) VerifyCompact(string token, IReadOnlyList<Dictionary<string, object?>> keys)
     {
         var parts = token.Split('.');
@@ -70,20 +67,9 @@ public static class Jws
         throw new SamlException("signature", "the SET's signature does not verify against the transmitter's keys");
     }
 
-    static byte[] Decode(string value, string what)
-    {
-        if (!B64Url.IsMatch(value))
-            throw new SamlException("signature", "the SET's " + what + " is not base64url");
-        var pad = (4 - value.Length % 4) % 4;
-        try
-        {
-            return Convert.FromBase64String(value.Replace('-', '+').Replace('_', '/') + new string('=', pad));
-        }
-        catch (FormatException)
-        {
-            throw new SamlException("signature", "the SET's " + what + " is not base64url");
-        }
-    }
+    /// <summary>Strict base64url (RFC 7515 section 2): the URL-safe alphabet, no padding, and zero unused bits.</summary>
+    static byte[] Decode(string value, string what) =>
+        SignatureAlgorithms.B64Url(value) ?? throw new SamlException("signature", "the SET's " + what + " is not base64url");
 
     static string Text(Dictionary<string, object?> obj, string key) =>
         obj.TryGetValue(key, out var value) && value is string text ? text : "";

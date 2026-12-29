@@ -42,6 +42,9 @@ public static class JoseProviders
     public static int VerifyCompact(string token, string alg, IReadOnlyList<Func<string, string?>> keys)
     {
         if (!SignatureAlgorithms.Jws.Contains(alg)) return -1;
+        // Every segment is decoded strictly (no padding, zero unused bits) before the handler sees it.
+        var segments = token.Split('.');
+        if (segments.Length != 3 || segments.Any(segment => SignatureAlgorithms.B64Url(segment) == null)) return -1;
         var candidates = new List<SecurityKey>();
         for (var index = 0; index < keys.Count; index++)
             candidates.Add(new MemberJwk(keys[index], index));
