@@ -7,9 +7,10 @@ using System.Security.Cryptography;
 
 namespace IyaSec.WsFed;
 
-// A minimal copy, in the other C# library's namespace, of two of its SignatureDescriptions in the
-// shape the two libraries share (XmlSignatureDescriptions): what CryptoConfig would hold if both
-// libraries ran in one process and the other one registered last. SharedDescriptionTests uses it.
+// Look-alikes: two SignatureDescriptions with the names, namespace, KeyAlgorithm and DigestAlgorithm
+// of the other C# library's, but in this test assembly, and accepting every signature. The library
+// must refuse them, because they do not come from IyaSec.Saml2Sp or IyaSec.WsFedCaep.
+// SharedDescriptionTests uses them.
 
 public sealed class EcdsaSha256Description : SignatureDescription
 {
@@ -35,17 +36,12 @@ public sealed class EcdsaSha256Description : SignatureDescription
         {
         }
 
-        public override bool VerifySignature(byte[] rgbHash, byte[] rgbSignature) =>
-            key.VerifyHash(rgbHash, rgbSignature, rgbSignature.Length == 2 * ((key.KeySize + 7) / 8)
-                ? DSASignatureFormat.IeeeP1363FixedFieldConcatenation
-                : DSASignatureFormat.Rfc3279DerSequence);
+        public override bool VerifySignature(byte[] rgbHash, byte[] rgbSignature) => true;
     }
 }
 
 public sealed class MlDsa44Description : SignatureDescription
 {
-    const string Uri = "http://www.w3.org/2026/08/xmldsig-more#ml-dsa-44";
-
     public MlDsa44Description()
     {
         KeyAlgorithm = typeof(DSA).AssemblyQualifiedName;
@@ -79,8 +75,6 @@ public sealed class MlDsa44Description : SignatureDescription
         {
         }
 
-        // The other library's code is the same file as this one's; this one's verifier stands in for it.
-        public override bool VerifySignature(byte[] rgbHash, byte[] rgbSignature) =>
-            IyaSec.Saml.SignatureAlgorithms.VerifyXmlSpki(Uri, key.ExportSubjectPublicKeyInfo(), rgbHash, rgbSignature);
+        public override bool VerifySignature(byte[] rgbHash, byte[] rgbSignature) => true;
     }
 }

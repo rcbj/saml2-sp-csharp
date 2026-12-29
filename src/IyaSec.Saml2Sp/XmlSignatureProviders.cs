@@ -19,8 +19,10 @@ namespace IyaSec.Saml;
 /// <see cref="CryptoProvider.Iya"/> rows) are the <see cref="SignatureDescription"/>s of
 /// <see cref="XmlSignatureDescriptions"/>, registered once with <see cref="CryptoConfig"/>. SignedXml
 /// finds a SignatureMethod's description through <see cref="CryptoConfig.CreateFromName(string)"/>
-/// (names added with AddAlgorithm, then CryptoConfig's built-in table, which has the RSA methods),
-/// and only when that finds nothing through its own list of known names; registration is
+/// (the names added with AddAlgorithm, then CryptoConfig's built-in table, which holds no XML
+/// SignatureDescription), and only when that finds nothing through its own list of known names
+/// (CryptoHelpers.CreateFromKnownName, in the Xml assembly), which is where the RSA descriptions
+/// come from. So for an RSA method CryptoConfig answers null unless someone registered one; registration is
 /// process-wide (see <see cref="XmlSignatureDescriptions"/>), so before every check
 /// <see cref="Usable"/> confirms that the description SignedXml will get is one this library relies on.
 /// Moving a method to the standard library is one row of the table.

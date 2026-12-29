@@ -27,9 +27,22 @@ namespace IyaSec.Saml;
 /// last, both verify.</para>
 ///
 /// <para>Checked before use. <see cref="Usable"/> asks CryptoConfig what SignedXml will be given for
-/// a URI and accepts only .NET's own description for a Standard method and one of this shape for an
-/// Iya method; the callers refuse a signature, with a message that says so, when anything else is
-/// registered.</para>
+/// a URI. For a Standard (RSA) method it must be nothing (CryptoConfig holds no RSA description of
+/// its own; SignedXml then takes .NET's from the Xml assembly), and for an Iya method it must be this
+/// file's type, or the same type of the other library: same name and namespace, from the assembly
+/// IyaSec.Saml2Sp or IyaSec.WsFedCaep, with this assembly's public key token. The callers refuse a
+/// signature, with a message that says so, when anything else is registered.</para>
+///
+/// <para>What the check cannot close. SignedXml looks the description up again inside
+/// CheckSignature, so code in the same process that registers another type between <see cref="Usable"/>
+/// and that lookup is not seen (a time-of-check to time-of-use gap). It cannot be closed while SignedXml
+/// picks the description; code that can call <see cref="CryptoConfig.AddAlgorithm"/> in the process can
+/// do as much harm in other ways.</para>
+///
+/// <para><see cref="Register"/> replaces, without saying so, any description the application registered
+/// earlier for one of these URIs (an ECDSA SignatureDescription of its own, say): CryptoConfig keeps the
+/// last registration. An application that needs its own must register it after this library's first
+/// use, and this library then refuses those signatures.</para>
 /// </summary>
 internal static class XmlSignatureDescriptions
 {
@@ -38,6 +51,9 @@ internal static class XmlSignatureDescriptions
 
     /// <summary>The namespaces of the libraries that carry this file.</summary>
     static readonly string[] SharedNamespaces = { "IyaSec.Saml", "IyaSec.WsFed" };
+
+    /// <summary>The assemblies of the libraries that carry this file.</summary>
+    static readonly string[] SharedAssemblies = { "IyaSec.Saml2Sp", "IyaSec.WsFedCaep" };
 
     /// <summary>The description of every method this file covers, by URI.</summary>
     public static readonly IReadOnlyDictionary<string, Type> ByUri = new Dictionary<string, Type>(StringComparer.Ordinal)
@@ -85,13 +101,17 @@ internal static class XmlSignatureDescriptions
         {
             return false;
         }
-        if (standard)
-            return made == null || (made.GetType().Assembly == typeof(SignatureDescription).Assembly && made is SignatureDescription);
+        // CryptoConfig holds no RSA SignatureDescription; SignedXml takes .NET's own when it answers null.
+        if (standard) return made == null;
         if (made is not SignatureDescription description || !ByUri.TryGetValue(uri, out var ours)) return false;
         var type = description.GetType();
         if (type == ours) return true;
+        var assembly = type.Assembly.GetName();
+        var token = assembly.GetPublicKeyToken() ?? Array.Empty<byte>();
+        var ourToken = ours.Assembly.GetName().GetPublicKeyToken() ?? Array.Empty<byte>();
         var expected = (SignatureDescription)Activator.CreateInstance(ours)!;
         return type.Name == ours.Name && SharedNamespaces.Contains(type.Namespace) &&
+            SharedAssemblies.Contains(assembly.Name) && token.AsSpan().SequenceEqual(ourToken) &&
             description.KeyAlgorithm == expected.KeyAlgorithm && description.DigestAlgorithm == expected.DigestAlgorithm;
     }
 }
