@@ -96,4 +96,73 @@ public class TokenCacheStateTests
         var again = Assert.Throws<SamlException>(() => World.PostAcs(sp, xml, "_hashed", null));
         Assert.Equal("replay", again.Code);
     }
+
+    [Fact]
+    public void ASessionThatExpiresOrIsDroppedLeavesTheStreamAsAnUntrackedOneDoes()
+    {
+        var index = new MemorySessionIndex(0, new TokenCacheOptions { AbsoluteLifetime = TimeSpan.FromMilliseconds(200) });
+        var receiver = SignalsReceiver.Create(new ReceiverOptions
+        {
+            Transmitter = "https://idp.test/ssf",
+            SessionIndex = index,
+            Log = new SsfTests.QuietLog(),
+            OnEndSessions = (_, _) => null,
+        });
+        receiver.Track("L-erin", SsfTests.LoginOf("erin", "IDP-E"), null);
+        Thread.Sleep(300);
+        Assert.Empty(index.ByPerson("urn:uuid:erin"));
+        Assert.Contains((false, "iss_sub", "urn:uuid:erin"), receiver.SubjectCalls);
+        Assert.Contains((false, "email", "erin@example.com"), receiver.SubjectCalls);
+        // A later Untrack finds nothing, and sends nothing twice.
+        var calls = receiver.SubjectCalls.Count;
+        receiver.Untrack("L-erin");
+        Assert.Equal(calls, receiver.SubjectCalls.Count);
+
+        // The bound drops the oldest session added, and that leaves the
+        // stream too, unless the person has another session.
+        var bounded = new MemorySessionIndex(2);
+        var second = SignalsReceiver.Create(new ReceiverOptions
+        {
+            Transmitter = "https://idp.test/ssf",
+            SessionIndex = bounded,
+            Log = new SsfTests.QuietLog(),
+            OnEndSessions = (_, _) => null,
+        });
+        second.Track("L-f1", SsfTests.LoginOf("fay", "IDP-F1"), null);
+        second.Track("L-g1", SsfTests.LoginOf("gus", "IDP-G1"), null);
+        second.Track("L-g2", SsfTests.LoginOf("gus", "IDP-G2"), null);
+        Assert.False(bounded.Contains("L-f1"));
+        Assert.Contains((false, "iss_sub", "urn:uuid:fay"), second.SubjectCalls);
+        second.Track("L-h1", SsfTests.LoginOf("hal", "IDP-H1"), null);
+        Assert.False(bounded.Contains("L-g1"));
+        Assert.DoesNotContain((false, "iss_sub", "urn:uuid:gus"), second.SubjectCalls);
+    }
+
+    [Fact]
+    public void Concurrency_the_session_index_keeps_every_session_added_at_once()
+    {
+        var index = new MemorySessionIndex();
+        const int Threads = 8;
+        const int Each = 200;
+        using var barrier = new Barrier(Threads);
+        var workers = Enumerable.Range(0, Threads).Select(k => new Thread(() =>
+        {
+            barrier.SignalAndWait();
+            for (var i = 0; i < Each; i++)
+            {
+                var local = "L-" + k + "-" + i;
+                index.Add(new SessionRecord { LocalId = local, Person = "p" + (k % 2), Email = "e" + k + "@example.com", IdpSession = "S-" + k + "-" + i });
+                if (i % 2 == 1) Assert.Equal(local, index.Take(local)!.LocalId);
+                if (i % 50 == 0) index.ByPerson("p" + (k % 2));
+            }
+        })).ToList();
+        workers.ForEach(t => t.Start());
+        workers.ForEach(t => Assert.True(t.Join(TimeSpan.FromSeconds(60))));
+        Assert.Equal(Threads / 2 * Each / 2, index.ByPerson("p0").Count);
+        Assert.Equal(Threads / 2 * Each / 2, index.ByPerson("p1").Count);
+        for (var k = 0; k < Threads; k++) Assert.Equal(Each / 2, index.ByEmail("e" + k + "@example.com").Count);
+        Assert.Equal(new[] { "L-3-4" }, index.ByIdpSession("S-3-4"));
+        Assert.Empty(index.ByIdpSession("S-3-5"));
+        Assert.Equal(Threads * Each / 2, Held(index).Count);
+    }
 }

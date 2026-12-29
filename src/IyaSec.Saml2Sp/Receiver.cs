@@ -108,6 +108,9 @@ public sealed class SignalsReceiver
         _eventsRequested = new List<string>(opt.EventsRequested ?? Events.DefaultEventsRequested());
         _endOn = new HashSet<string>(opt.EndOn ?? Events.DefaultEndingEvents());
         _index = opt.SessionIndex ?? new MemorySessionIndex();
+        // A session that expires in the index (or that its bound drops) leaves
+        // the stream as an untracked one does.
+        _index.Dropped += SubjectsGone;
         _subjectAttribute = opt.SubjectAttribute;
         _description = opt.Description;
         _pollIntervalMs = opt.PollIntervalMs <= 0 ? 5000 : opt.PollIntervalMs;
@@ -733,7 +736,12 @@ public sealed class SignalsReceiver
     void Forget(string localId)
     {
         var record = _index.Take(localId);
-        if (record == null || !_addSubjects) return;
+        if (record != null) SubjectsGone(record);
+    }
+
+    void SubjectsGone(SessionRecord record)
+    {
+        if (!_addSubjects) return;
         foreach (var (kind, value) in Identifiers(record))
         {
             var others = kind == "email" ? _index.ByEmail(value) : _index.ByPerson(value);

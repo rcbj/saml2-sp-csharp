@@ -21,7 +21,11 @@ public sealed class SessionRecord
 /// kept under the HMAC-SHA-256 of its local id; the person, address and IdP session it is found
 /// by are kept only as HMACs, so a lookup hashes what it is asked for. A record is live until its
 /// <c>SessionNotOnOrAfter</c>, and never longer than <see cref="TokenCacheOptions.AbsoluteLifetime"/>
-/// (30 days by default, <c>0</c> for no cap), checked at read.
+/// (30 days by default, <c>0</c> for no cap), checked at read: set that cap to at least the
+/// application's own session lifetime, or a session without <c>SessionNotOnOrAfter</c> stops being
+/// found by a Shared Signals event while the application still honours it. A record that expires
+/// or that the bound drops (the oldest added first) is raised on <see cref="Dropped"/>, which the
+/// receiver turns into a Remove Subject as <see cref="SignalsReceiver.Untrack"/> does.
 /// </summary>
 public sealed class MemorySessionIndex
 {
@@ -32,12 +36,15 @@ public sealed class MemorySessionIndex
         public string Email = "";
         public string IdpSession = "";
         public long Until;
+        public LinkedListNode<string>? Node;
     }
 
     const string Space = "saml-session-index";
     readonly object _gate = new();
     readonly Dictionary<string, Held> _sessions = new(StringComparer.Ordinal);
-    readonly List<string> _order = new();
+    // The order sessions were added in: the bound drops the head, and a
+    // removal unlinks its node, both in constant time.
+    readonly LinkedList<string> _order = new();
     readonly int _max;
     readonly TokenCacheOptions _options;
     readonly MemoryCacheKeyProvider _keys = new();
@@ -63,6 +70,12 @@ public sealed class MemorySessionIndex
         _options = options ?? new TokenCacheOptions();
     }
 
+    /// <summary>
+    /// Raised, outside the index's lock, with each record that expired or that the bound dropped
+    /// (never for <see cref="Remove"/> or <see cref="Take"/>).
+    /// </summary>
+    public event Action<SessionRecord>? Dropped;
+
     public void Add(SessionRecord session)
     {
         var email = session.Email.ToLowerInvariant();
@@ -79,17 +92,25 @@ public sealed class MemorySessionIndex
             IdpSession = session.IdpSession.Length == 0 ? "" : Hash("i\0" + session.IdpSession),
             Until = until,
         };
+        var dropped = new List<(string Slot, string Sealed)>();
         lock (_gate)
         {
-            if (!_sessions.ContainsKey(slot) && _sessions.Count >= _max)
+            if (_sessions.TryGetValue(slot, out var previous))
             {
-                var expired = _order.Where(key => _sessions.TryGetValue(key, out var value) && value.Until <= now).ToList();
-                foreach (var key in expired) Drop(key);
-                while (_sessions.Count >= _max && _order.Count > 0) Drop(_order[0]);
+                held.Node = previous.Node;
             }
-            if (!_sessions.ContainsKey(slot)) _order.Add(slot);
+            else
+            {
+                while (_sessions.Count >= _max && _order.First is { } oldest)
+                {
+                    if (_sessions.TryGetValue(oldest.Value, out var gone)) dropped.Add((oldest.Value, gone.Sealed));
+                    Drop(oldest.Value);
+                }
+                held.Node = _order.AddLast(slot);
+            }
             _sessions[slot] = held;
         }
+        Raise(dropped);
     }
 
     public void Remove(string localId)
@@ -165,8 +186,18 @@ public sealed class MemorySessionIndex
 
     void Drop(string slot)
     {
-        _sessions.Remove(slot);
-        _order.RemoveAll(id => id == slot);
+        if (!_sessions.Remove(slot, out var held)) return;
+        if (held.Node != null) _order.Remove(held.Node);
+    }
+
+    void Raise(List<(string Slot, string Sealed)> dropped)
+    {
+        var handler = Dropped;
+        if (handler == null) return;
+        foreach (var (slot, sealedRecord) in dropped)
+        {
+            if (Open(slot, sealedRecord) is { } record) handler(record);
+        }
     }
 
     // The matches are opened (one decryption each) to give back their local
@@ -175,23 +206,28 @@ public sealed class MemorySessionIndex
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var matched = new List<(string Slot, string Sealed)>();
+        var dropped = new List<(string Slot, string Sealed)>();
         lock (_gate)
         {
-            var keep = new List<string>();
-            foreach (var key in _order)
+            for (var node = _order.First; node != null;)
             {
-                if (!_sessions.TryGetValue(key, out var value)) continue;
-                if (value.Until <= now)
+                var next = node.Next;
+                if (_sessions.TryGetValue(node.Value, out var value))
                 {
-                    _sessions.Remove(key);
-                    continue;
+                    if (value.Until <= now)
+                    {
+                        dropped.Add((node.Value, value.Sealed));
+                        Drop(node.Value);
+                    }
+                    else if (match(value))
+                    {
+                        matched.Add((node.Value, value.Sealed));
+                    }
                 }
-                keep.Add(key);
-                if (match(value)) matched.Add((key, value.Sealed));
+                node = next;
             }
-            _order.Clear();
-            _order.AddRange(keep);
         }
+        Raise(dropped);
         var found = new List<string>();
         foreach (var (slot, sealedRecord) in matched)
         {
