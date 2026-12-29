@@ -84,7 +84,7 @@ static class Canon
         // SignedXml (XmlSignatureProviders) resolves the one Reference to this element only, runs the
         // Transforms, digests, and checks the SignatureValue with the method's provider.
         if (!XmlSignatureProviders.Usable(sigAlg))
-            throw new SamlException("signature", what + "'s signature uses " + sigAlg + ", and another SignatureDescription is registered for it in this process (CryptoConfig), so it is not checked");
+            throw new SamlException("signature", what + "'s signature uses " + sigAlg + ", and another implementation is registered in this process (CryptoConfig) for it or for an algorithm it uses, so it is not checked");
         var verified = false;
         foreach (var cert in certs)
         {

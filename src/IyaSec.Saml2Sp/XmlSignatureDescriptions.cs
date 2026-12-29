@@ -4,6 +4,7 @@
 #nullable enable
 
 using System.Security.Cryptography;
+using System.Security.Cryptography.Xml;
 
 namespace IyaSec.Saml;
 
@@ -29,13 +30,18 @@ namespace IyaSec.Saml;
 /// <para>Checked before use. <see cref="Usable"/> asks CryptoConfig what SignedXml will be given for
 /// a URI. For a Standard (RSA) method it must be nothing (CryptoConfig holds no RSA description of
 /// its own; SignedXml then takes .NET's from the Xml assembly), and for an Iya method it must be this
-/// file's type, or the same type of the other library: same name and namespace, from the assembly
-/// IyaSec.Saml2Sp or IyaSec.WsFedCaep, with this assembly's public key token. The callers refuse a
+/// file's type, or the same type of the other library: same name and namespace, from an assembly
+/// whose simple name is IyaSec.Saml2Sp or IyaSec.WsFedCaep. Neither assembly is strong-named, so that
+/// is a check by name: it catches a registration made by accident, and is not a boundary against code
+/// already running in the process. <see cref="Usable"/> also asks for every other name SignedXml or
+/// .NET's RSA description looks up through CryptoConfig for what this library accepts
+/// (<see cref="Dependencies"/>: the RSA deformatter, the digests, the canonicalizations and the
+/// enveloped-signature transform), and each must be nothing or .NET's own. The callers refuse a
 /// signature, with a message that says so, when anything else is registered.</para>
 ///
-/// <para>What the check cannot close. SignedXml looks the description up again inside
-/// CheckSignature, so code in the same process that registers another type between <see cref="Usable"/>
-/// and that lookup is not seen (a time-of-check to time-of-use gap). It cannot be closed while SignedXml
+/// <para>What the check cannot close. SignedXml looks the description and every other name up again
+/// inside CheckSignature, so code in the same process that registers another type between <see cref="Usable"/>
+/// and those lookups is not seen (a time-of-check to time-of-use gap). It cannot be closed while SignedXml
 /// picks the description; code that can call <see cref="CryptoConfig.AddAlgorithm"/> in the process can
 /// do as much harm in other ways.</para>
 ///
@@ -52,8 +58,59 @@ internal static class XmlSignatureDescriptions
     /// <summary>The namespaces of the libraries that carry this file.</summary>
     static readonly string[] SharedNamespaces = { "IyaSec.Saml", "IyaSec.WsFed" };
 
-    /// <summary>The assemblies of the libraries that carry this file.</summary>
+    /// <summary>The simple names of the assemblies of the libraries that carry this file.</summary>
     static readonly string[] SharedAssemblies = { "IyaSec.Saml2Sp", "IyaSec.WsFedCaep" };
+
+    static bool Framework<T>(object made, Type assemblyOf) => made is T && made.GetType().Assembly == assemblyOf.Assembly;
+
+    /// <summary>
+    /// The other names SignedXml, or .NET's RSA SignatureDescription, resolves through CryptoConfig for
+    /// a signature this library accepts, and what each may resolve to (null always may: SignedXml then
+    /// uses its own). .NET's RSA description makes its deformatter with
+    /// <c>CryptoConfig.CreateFromName(DeformatterAlgorithm)</c>, and a Reference's DigestMethod and every
+    /// Transform and CanonicalizationMethod go through CryptoConfig first too.
+    /// </summary>
+    internal static readonly IReadOnlyList<(string Name, Func<object, bool> Allowed)> Dependencies = new (string, Func<object, bool>)[]
+    {
+        (typeof(RSAPKCS1SignatureDeformatter).AssemblyQualifiedName!, made => made.GetType() == typeof(RSAPKCS1SignatureDeformatter)),
+        ("SHA256", made => Framework<SHA256>(made, typeof(SHA256))),
+        ("SHA384", made => Framework<SHA384>(made, typeof(SHA384))),
+        ("SHA512", made => Framework<SHA512>(made, typeof(SHA512))),
+        ("http://www.w3.org/2001/04/xmlenc#sha256", made => Framework<SHA256>(made, typeof(SHA256))),
+        (More2001 + "sha384", made => Framework<SHA384>(made, typeof(SHA384))),
+        ("http://www.w3.org/2001/04/xmlenc#sha512", made => Framework<SHA512>(made, typeof(SHA512))),
+        (SignedXml.XmlDsigExcC14NTransformUrl, made => Framework<Transform>(made, typeof(SignedXml))),
+        (SignedXml.XmlDsigExcC14NWithCommentsTransformUrl, made => Framework<Transform>(made, typeof(SignedXml))),
+        (SignedXml.XmlDsigC14NTransformUrl, made => Framework<Transform>(made, typeof(SignedXml))),
+        (SignedXml.XmlDsigC14NWithCommentsTransformUrl, made => Framework<Transform>(made, typeof(SignedXml))),
+        (SignedXml.XmlDsigEnvelopedSignatureTransformUrl, made => Framework<Transform>(made, typeof(SignedXml))),
+    };
+
+    /// <summary>True when every one of <see cref="Dependencies"/> resolves to nothing or to .NET's own.</summary>
+    static bool DependenciesUntouched()
+    {
+        foreach (var (name, allowed) in Dependencies)
+        {
+            object? made;
+            try
+            {
+                made = CryptoConfig.CreateFromName(name);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+            try
+            {
+                if (made != null && !allowed(made)) return false;
+            }
+            finally
+            {
+                (made as IDisposable)?.Dispose();
+            }
+        }
+        return true;
+    }
 
     /// <summary>The description of every method this file covers, by URI.</summary>
     public static readonly IReadOnlyDictionary<string, Type> ByUri = new Dictionary<string, Type>(StringComparer.Ordinal)
@@ -92,6 +149,7 @@ internal static class XmlSignatureDescriptions
     /// </summary>
     public static bool Usable(string uri, bool standard)
     {
+        if (!DependenciesUntouched()) return false;
         object? made;
         try
         {
@@ -106,12 +164,9 @@ internal static class XmlSignatureDescriptions
         if (made is not SignatureDescription description || !ByUri.TryGetValue(uri, out var ours)) return false;
         var type = description.GetType();
         if (type == ours) return true;
-        var assembly = type.Assembly.GetName();
-        var token = assembly.GetPublicKeyToken() ?? Array.Empty<byte>();
-        var ourToken = ours.Assembly.GetName().GetPublicKeyToken() ?? Array.Empty<byte>();
         var expected = (SignatureDescription)Activator.CreateInstance(ours)!;
         return type.Name == ours.Name && SharedNamespaces.Contains(type.Namespace) &&
-            SharedAssemblies.Contains(assembly.Name) && token.AsSpan().SequenceEqual(ourToken) &&
+            SharedAssemblies.Contains(type.Assembly.GetName().Name) &&
             description.KeyAlgorithm == expected.KeyAlgorithm && description.DigestAlgorithm == expected.DigestAlgorithm;
     }
 }
