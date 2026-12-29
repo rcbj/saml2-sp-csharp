@@ -22,11 +22,21 @@
 
   <!--
     BouncyCastle (MIT) verifies Ed25519, Ed448, secp256k1, ML-DSA (with a context string) and
-    SLH-DSA: .NET 10 has no EdDSA at all, and its MLDsa/SlhDsa need OpenSSL 3.5 or a recent
-    Windows build (SlhDsa is still [Experimental]). RSA and NIST-curve ECDSA stay on the platform.
+    SLH-DSA, the Iya rows of AlgorithmTable: .NET 10 has no EdDSA at all, and its MLDsa/SlhDsa
+    need OpenSSL 3.5 or a recent Windows build (SlhDsa is still [Experimental]).
   -->
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+  </ItemGroup>
+
+  <!--
+    The standard libraries (AlgorithmTable): Microsoft.IdentityModel parses and verifies every JWS
+    (JsonWebTokenHandler) and signs RS/PS/ES; System.Security.Cryptography.Xml (SignedXml) checks
+    every XML signature. 10.0.16 is past the October 2026 advisories (first patched 10.0.13).
+  -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.26.0" />
+    <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.16" />
   </ItemGroup>
 
   <ItemGroup>
