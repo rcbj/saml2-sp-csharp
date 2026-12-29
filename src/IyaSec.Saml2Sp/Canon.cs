@@ -10,13 +10,6 @@ namespace IyaSec.Saml;
 
 static class Canon
 {
-    static readonly Dictionary<string, HashAlgorithmName> DigestAlgs = new()
-    {
-        [SignedXml.XmlDsigSHA256Url] = HashAlgorithmName.SHA256,
-        [SignedXml.XmlDsigSHA384Url] = HashAlgorithmName.SHA384,
-        [SignedXml.XmlDsigSHA512Url] = HashAlgorithmName.SHA512,
-    };
-
     /// <summary>
     /// Signs the element with ID <paramref name="elementId"/> with an enveloped signature: exclusive
     /// C14N, the method's Reference digest, and the SignatureMethod <paramref name="method"/>.
@@ -25,11 +18,11 @@ static class Canon
     {
         var root = XmlUtil.Parse(xml, "the message to sign");
         var target = XmlUtil.ElementById(root, elementId) ?? throw new SamlException("signature", "no element has ID " + elementId);
-        var digest = Convert.ToBase64String(Hash(method.Hash, Exclusive(target)));
+        var digest = Convert.ToBase64String(Digest(method.Hash, Exclusive(target)));
         var signature = SignatureElement(root.OwnerDocument!, elementId, digest, method, cert);
         InsertAfterIssuer(target, signature);
         var signedInfo = XmlUtil.Children(signature, XmlUtil.NsDsig, "SignedInfo")[0];
-        var value = XmlSigning.Sign(key, method, Exclusive(signedInfo));
+        var value = XmlSignatureProviders.SignValue(method.Uri, method.Hash, key, method.JwsAlg, Exclusive(signedInfo));
         XmlUtil.Children(signature, XmlUtil.NsDsig, "SignatureValue")[0].InnerText = Convert.ToBase64String(value);
         return root.OuterXml;
     }
@@ -59,7 +52,7 @@ static class Canon
         if (uri != "#" + elementId)
             throw new SamlException("signature", what + "'s signature refers to " + OrNothing(uri) + ", not to " + what + " itself (#" + elementId + ")");
         var digestAlg = AlgorithmOf(reference, "DigestMethod");
-        if (!DigestAlgs.TryGetValue(digestAlg, out var digestHash))
+        if (!AlgorithmTable.Has(AlgorithmTable.XmlDigest, digestAlg))
             throw new SamlException("signature", what + "'s signature digests with " + OrNone(digestAlg) + ", which is refused");
         var transforms = new List<XmlElement>();
         var transformsEl = XmlUtil.One(reference, XmlUtil.NsDsig, "Transforms");
@@ -72,21 +65,28 @@ static class Canon
         }
         if (certs.Count == 0)
             throw new SamlException("signature", "no signing certificate is known for the identity provider, so " + what + " cannot be verified");
-        var signedBytes = Canonicalize(signedInfo, c14n, Inclusive(XmlUtil.One(signedInfo, XmlUtil.NsDsig, "CanonicalizationMethod")));
-        var signatureValue = XmlUtil.One(signature, XmlUtil.NsDsig, "SignatureValue");
-        byte[] sigBytes;
         try
         {
-            sigBytes = Convert.FromBase64String(Compact(signatureValue));
+            Convert.FromBase64String(Compact(XmlUtil.One(signature, XmlUtil.NsDsig, "SignatureValue")));
         }
         catch (FormatException ex)
         {
             throw new SamlException("signature", what + "'s signature does not verify against the identity provider's certificate: the signature value is not base64", ex);
         }
+        try
+        {
+            Convert.FromBase64String(Compact(XmlUtil.One(reference, XmlUtil.NsDsig, "DigestValue")));
+        }
+        catch (FormatException ex)
+        {
+            throw new SamlException("signature", what + "'s signature does not verify against the identity provider's certificate: the digest is not base64", ex);
+        }
+        // SignedXml (XmlSignatureProviders) resolves the one Reference to this element only, runs the
+        // Transforms, digests, and checks the SignatureValue with the method's provider.
         var verified = false;
         foreach (var cert in certs)
         {
-            if (SignatureAlgorithms.VerifyXml(sigAlg, cert, signedBytes, sigBytes))
+            if (XmlSignatureProviders.Verify(signature, element, elementId, sigAlg, cert))
             {
                 verified = true;
                 break;
@@ -95,82 +95,15 @@ static class Canon
         if (!verified)
             throw new SamlException("signature", what + "'s signature does not verify against the identity provider's certificate: the signature does not verify");
         signature.ParentNode!.RemoveChild(signature);
-        byte[] referenceBytes;
-        try
-        {
-            referenceBytes = Apply(element, transforms);
-        }
-        catch (SamlException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            throw new SamlException("signature", what + "'s signature does not verify against the identity provider's certificate: the signature does not verify", ex);
-        }
-        var digestValue = XmlUtil.One(reference, XmlUtil.NsDsig, "DigestValue");
-        byte[] got;
-        try
-        {
-            got = Convert.FromBase64String(Compact(digestValue));
-        }
-        catch (FormatException ex)
-        {
-            throw new SamlException("signature", what + "'s signature does not verify against the identity provider's certificate: the digest is not base64", ex);
-        }
-        var want = Hash(digestHash, referenceBytes);
-        if (!got.AsSpan().SequenceEqual(want))
-            throw new SamlException("signature", what + "'s signature does not verify against the identity provider's certificate: the signature does not verify");
-        return EncodingOf(Canonicalize(element, SignedXml.XmlDsigExcC14NTransformUrl, ""));
+        return EncodingOf(Exclusive(element));
     }
 
-    static byte[] Apply(XmlElement element, List<XmlElement> transforms)
+    /// <summary>The element on its own as exclusive Canonical XML (System.Security.Cryptography.Xml's transform).</summary>
+    static byte[] Exclusive(XmlElement element)
     {
-        if (transforms.Count == 0) return Canonicalize(element, SignedXml.XmlDsigC14NTransformUrl, "");
-        XmlElement node = element;
-        byte[]? data = null;
-        for (var index = 0; index < transforms.Count; index++)
-        {
-            var alg = XmlUtil.AttrOr(transforms[index], "Algorithm");
-            if (data != null)
-            {
-                node = XmlUtil.Parse(EncodingOf(data), "the transformed reference");
-                data = null;
-            }
-            if (alg == SignedXml.XmlDsigEnvelopedSignatureTransformUrl)
-            {
-                foreach (var sig in XmlUtil.Children(node, XmlUtil.NsDsig, "Signature").ToList())
-                    sig.ParentNode!.RemoveChild(sig);
-                continue;
-            }
-            if (AllowedC14N(alg))
-            {
-                data = Canonicalize(node, alg, Inclusive(transforms[index]));
-                if (index == transforms.Count - 1) return data;
-            }
-            else
-            {
-                throw new SamlException("signature", "the signature uses the transform " + OrNone(alg) + ", which is refused");
-            }
-        }
-        return data ?? Canonicalize(node, SignedXml.XmlDsigC14NTransformUrl, "");
-    }
-
-    static byte[] Exclusive(XmlElement element) => Canonicalize(element, SignedXml.XmlDsigExcC14NTransformUrl, "");
-
-    static byte[] Canonicalize(XmlElement element, string algorithm, string prefixList)
-    {
-        Transform transform = algorithm switch
-        {
-            SignedXml.XmlDsigExcC14NTransformUrl => prefixList.Length == 0 ? new XmlDsigExcC14NTransform() : new XmlDsigExcC14NTransform(prefixList),
-            SignedXml.XmlDsigExcC14NWithCommentsTransformUrl => prefixList.Length == 0 ? new XmlDsigExcC14NWithCommentsTransform() : new XmlDsigExcC14NWithCommentsTransform(prefixList),
-            SignedXml.XmlDsigC14NTransformUrl => new XmlDsigC14NTransform(),
-            SignedXml.XmlDsigC14NWithCommentsTransformUrl => new XmlDsigC14NWithCommentsTransform(),
-            _ => throw new SamlException("signature", "the signature uses the canonicalization " + OrNone(algorithm) + ", which is refused"),
-        };
-        var inclusive = algorithm is SignedXml.XmlDsigC14NTransformUrl or SignedXml.XmlDsigC14NWithCommentsTransformUrl;
+        var transform = new XmlDsigExcC14NTransform();
         var doc = new XmlDocument { PreserveWhitespace = true };
-        doc.LoadXml(inclusive ? InContext(element) : element.OuterXml);
+        doc.LoadXml(element.OuterXml);
         transform.LoadInput(doc);
         using var stream = (Stream)transform.GetOutput()!;
         if (stream.CanSeek) stream.Position = 0;
@@ -179,76 +112,19 @@ static class Canon
         return copy.ToArray();
     }
 
-    const string NsXmlns = "http://www.w3.org/2000/xmlns/";
-    const string NsXml = "http://www.w3.org/XML/1998/namespace";
-
-    /// <summary>
-    /// The element as inclusive Canonical XML 1.0 sees it inside its document (a document subset
-    /// whose apex is the element): its namespace axis holds every namespace in scope from its
-    /// ancestors, so their declarations are put on the copy (the nearest ancestor's wins; the
-    /// element's own declarations win over all), and the xml:* attributes of its ancestors are
-    /// inherited (C14N 1.0 section 2.4) unless the element has its own. An empty default namespace
-    /// in scope is no namespace and is not declared.
-    /// </summary>
-    static string InContext(XmlElement element)
-    {
-        var holder = new XmlDocument { PreserveWhitespace = true };
-        var copy = (XmlElement)holder.ImportNode(element, true);
-        holder.AppendChild(copy);
-        var declared = new HashSet<string>(StringComparer.Ordinal);
-        var inherited = new HashSet<string>(StringComparer.Ordinal);
-        foreach (XmlAttribute attr in element.Attributes)
-        {
-            if (attr.NamespaceURI == NsXmlns) declared.Add(attr.Prefix.Length == 0 ? "" : attr.LocalName);
-            else if (attr.NamespaceURI == NsXml) inherited.Add(attr.LocalName);
-        }
-        for (var node = element.ParentNode as XmlElement; node != null; node = node.ParentNode as XmlElement)
-        {
-            foreach (XmlAttribute attr in node.Attributes)
-            {
-                if (attr.NamespaceURI == NsXmlns)
-                {
-                    var prefix = attr.Prefix.Length == 0 ? "" : attr.LocalName;
-                    if (!declared.Add(prefix) || attr.Value.Length == 0) continue;
-                    var made = prefix.Length == 0 ? holder.CreateAttribute("xmlns", NsXmlns) : holder.CreateAttribute("xmlns", prefix, NsXmlns);
-                    made.Value = attr.Value;
-                    copy.Attributes.Append(made);
-                }
-                else if (attr.NamespaceURI == NsXml && inherited.Add(attr.LocalName))
-                {
-                    var made = holder.CreateAttribute("xml", attr.LocalName, NsXml);
-                    made.Value = attr.Value;
-                    copy.Attributes.Append(made);
-                }
-            }
-        }
-        return holder.OuterXml;
-    }
-
-    static byte[] Hash(HashAlgorithmName name, byte[] data) => name.Name switch
+    static byte[] Digest(HashAlgorithmName name, byte[] data) => name.Name switch
     {
         "SHA384" => SHA384.HashData(data),
         "SHA512" => SHA512.HashData(data),
         _ => SHA256.HashData(data),
     };
 
-    static bool AllowedC14N(string alg) =>
-        alg is SignedXml.XmlDsigExcC14NTransformUrl or SignedXml.XmlDsigExcC14NWithCommentsTransformUrl
-            or SignedXml.XmlDsigC14NTransformUrl or SignedXml.XmlDsigC14NWithCommentsTransformUrl;
+    static bool AllowedC14N(string alg) => AlgorithmTable.Has(AlgorithmTable.XmlCanonicalization, alg);
 
     static string AlgorithmOf(XmlElement parent, string local)
     {
         var found = XmlUtil.One(parent, XmlUtil.NsDsig, local);
         return found == null ? "" : XmlUtil.AttrOr(found, "Algorithm");
-    }
-
-    static string Inclusive(XmlElement? transform)
-    {
-        if (transform == null) return "";
-        foreach (XmlNode child in transform.ChildNodes)
-            if (child is XmlElement el && el.LocalName == "InclusiveNamespaces")
-                return XmlUtil.AttrOr(el, "PrefixList");
-        return "";
     }
 
     static string Compact(XmlNode? el) => el == null ? "" : string.Join("", el.InnerText.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));

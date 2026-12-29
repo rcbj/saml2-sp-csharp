@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Iya CyberSecurity Solutions, LLC
 // SPDX-License-Identifier: MIT
 
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -60,12 +59,14 @@ public static class Jws
             var which = kid.Length == 0 ? "" : " with kid " + kid;
             throw new SamlException("signature", "the transmitter publishes no " + kty + " signing key" + which);
         }
-        var data = Encoding.UTF8.GetBytes(parts[0] + "." + parts[1]);
         var signature = Decode(parts[2], "signature");
-        foreach (var jwk in candidates)
-        {
-            if (SignatureAlgorithms.VerifyJws(alg, name => Text(jwk, name), data, signature)) return (headerObj, payloadObj);
-        }
+        // The key rules stay here, above both providers; JsonWebTokenHandler then parses and
+        // verifies the token with the keys that pass them (JoseProviders, AlgorithmTable).
+        var fitting = candidates
+            .Select(jwk => (Func<string, string?>)(name => Text(jwk, name)))
+            .Where(member => SignatureAlgorithms.JwkFits(alg, member, signature))
+            .ToList();
+        if (JoseProviders.VerifyCompact(token, alg, fitting) >= 0) return (headerObj, payloadObj);
         throw new SamlException("signature", "the SET's signature does not verify against the transmitter's keys");
     }
 
