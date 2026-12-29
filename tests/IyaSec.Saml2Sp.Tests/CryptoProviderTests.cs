@@ -93,7 +93,7 @@ public class CryptoProviderTests
     /// bits are not zero names the same octets, and is refused for Standard and Iya rows alike.
     /// </summary>
     [Theory]
-    [InlineData("RS256")]
+    // ES256 is the Standard row: every segment of the RS256 vectors (RSA-3072) is a multiple of four long.
     [InlineData("ES256")]
     [InlineData("EdDSA-ed25519")]
     [InlineData("ML-DSA-44")]
