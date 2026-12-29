@@ -71,10 +71,8 @@ Neither assembly is strong-named, so this is a check by name. It catches a regis
 The check also covers every other name that `SignedXml`, or .NET's RSA description, resolves through `CryptoConfig` for a signature this library accepts. Each must resolve to nothing or to .NET's own implementation:
 
 - the RSA deformatter (`RSAPKCS1SignatureDeformatter`)
-- the hash names `SHA256`, `SHA384` and `SHA512`
 - every accepted DigestMethod URI
-- the four canonicalization URIs
-- the enveloped-signature transform
+- the four canonicalization URIs and the enveloped-signature transform, each of which must be its own .NET type (`XmlDsigExcC14NTransform`, `XmlDsigExcC14NWithCommentsTransform`, `XmlDsigC14NTransform`, `XmlDsigC14NWithCommentsTransform`, `XmlDsigEnvelopedSignatureTransform`)
 
 If anything else is registered, the signature is refused with "another implementation is registered in this process (CryptoConfig) for it or for an algorithm it uses".
 

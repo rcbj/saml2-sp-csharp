@@ -35,8 +35,8 @@ namespace IyaSec.Saml;
 /// is a check by name: it catches a registration made by accident, and is not a boundary against code
 /// already running in the process. <see cref="Usable"/> also asks for every other name SignedXml or
 /// .NET's RSA description looks up through CryptoConfig for what this library accepts
-/// (<see cref="Dependencies"/>: the RSA deformatter, the digests, the canonicalizations and the
-/// enveloped-signature transform), and each must be nothing or .NET's own. The callers refuse a
+/// (<see cref="Dependencies"/>: the RSA deformatter, the DigestMethod URIs, the canonicalizations and
+/// the enveloped-signature transform), and each must be nothing or .NET's own type for that name. The callers refuse a
 /// signature, with a message that says so, when anything else is registered.</para>
 ///
 /// <para>What the check cannot close. SignedXml looks the description and every other name up again
@@ -73,17 +73,14 @@ internal static class XmlSignatureDescriptions
     internal static readonly IReadOnlyList<(string Name, Func<object, bool> Allowed)> Dependencies = new (string, Func<object, bool>)[]
     {
         (typeof(RSAPKCS1SignatureDeformatter).AssemblyQualifiedName!, made => made.GetType() == typeof(RSAPKCS1SignatureDeformatter)),
-        ("SHA256", made => Framework<SHA256>(made, typeof(SHA256))),
-        ("SHA384", made => Framework<SHA384>(made, typeof(SHA384))),
-        ("SHA512", made => Framework<SHA512>(made, typeof(SHA512))),
         ("http://www.w3.org/2001/04/xmlenc#sha256", made => Framework<SHA256>(made, typeof(SHA256))),
         (More2001 + "sha384", made => Framework<SHA384>(made, typeof(SHA384))),
         ("http://www.w3.org/2001/04/xmlenc#sha512", made => Framework<SHA512>(made, typeof(SHA512))),
-        (SignedXml.XmlDsigExcC14NTransformUrl, made => Framework<Transform>(made, typeof(SignedXml))),
-        (SignedXml.XmlDsigExcC14NWithCommentsTransformUrl, made => Framework<Transform>(made, typeof(SignedXml))),
-        (SignedXml.XmlDsigC14NTransformUrl, made => Framework<Transform>(made, typeof(SignedXml))),
-        (SignedXml.XmlDsigC14NWithCommentsTransformUrl, made => Framework<Transform>(made, typeof(SignedXml))),
-        (SignedXml.XmlDsigEnvelopedSignatureTransformUrl, made => Framework<Transform>(made, typeof(SignedXml))),
+        (SignedXml.XmlDsigExcC14NTransformUrl, made => made.GetType() == typeof(XmlDsigExcC14NTransform)),
+        (SignedXml.XmlDsigExcC14NWithCommentsTransformUrl, made => made.GetType() == typeof(XmlDsigExcC14NWithCommentsTransform)),
+        (SignedXml.XmlDsigC14NTransformUrl, made => made.GetType() == typeof(XmlDsigC14NTransform)),
+        (SignedXml.XmlDsigC14NWithCommentsTransformUrl, made => made.GetType() == typeof(XmlDsigC14NWithCommentsTransform)),
+        (SignedXml.XmlDsigEnvelopedSignatureTransformUrl, made => made.GetType() == typeof(XmlDsigEnvelopedSignatureTransform)),
     };
 
     /// <summary>True when every one of <see cref="Dependencies"/> resolves to nothing or to .NET's own.</summary>

@@ -4,6 +4,7 @@
 #nullable enable
 
 using System.Security.Cryptography;
+using System.Security.Cryptography.Xml;
 using System.Text.Json.Nodes;
 using System.Xml;
 using IyaSec.Saml;
@@ -65,6 +66,13 @@ public class SharedDescriptionTests
             CryptoConfig.AddAlgorithm(typeof(OverrideDigest), Sha256);
             foreach (var vector in vectors) Refused(vector);
             Unregister(Sha256);
+            // A .NET transform, but not the one for the name: inclusive C14N for #WithComments, XSLT for enveloped.
+            CryptoConfig.AddAlgorithm(typeof(XmlDsigC14NTransform), SignedXml.XmlDsigC14NWithCommentsTransformUrl);
+            foreach (var vector in vectors) Refused(vector);
+            Unregister(SignedXml.XmlDsigC14NWithCommentsTransformUrl);
+            CryptoConfig.AddAlgorithm(typeof(XmlDsigXsltTransform), SignedXml.XmlDsigEnvelopedSignatureTransformUrl);
+            foreach (var vector in vectors) Refused(vector);
+            Unregister(SignedXml.XmlDsigEnvelopedSignatureTransformUrl);
         }
         finally
         {
@@ -73,6 +81,8 @@ public class SharedDescriptionTests
             Unregister(Rsa);
             Unregister(deformatter);
             Unregister(Sha256);
+            Unregister(SignedXml.XmlDsigC14NWithCommentsTransformUrl);
+            Unregister(SignedXml.XmlDsigEnvelopedSignatureTransformUrl);
         }
         foreach (var vector in vectors) Assert.NotNull(Verify(vector));
     }
