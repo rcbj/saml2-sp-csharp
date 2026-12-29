@@ -243,7 +243,9 @@ static class ResponseValidator
         if (notOnOrAfterC != null && notOnOrAfterC.Value.ToUnixTimeMilliseconds() > keep)
             keep = notOnOrAfterC.Value.ToUnixTimeMilliseconds();
         keep += skew;
-        if (ctx.Replay.CheckAndRecord(ctx.IdpEntityId + " " + assertionId, DateTimeOffset.FromUnixTimeMilliseconds(keep)))
+        // The cache is never keyed by the raw id: the SHA-256 of the issuer and
+        // the id, the same in every process sharing an application's cache.
+        if (ctx.Replay.CheckAndRecord(TokenCacheSlots.Sha256(ctx.IdpEntityId + " " + assertionId), DateTimeOffset.FromUnixTimeMilliseconds(keep)))
             throw new SamlException("replay", "the assertion " + assertionId + " has been accepted before");
         return new SamlLogin
         {
