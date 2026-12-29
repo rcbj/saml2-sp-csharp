@@ -104,15 +104,18 @@ public class CryptoProviderTests
         var token = (string)node["token"]!;
         Jws.VerifyCompact(token, keys);
         var parts = token.Split('.');
-        Assert.NotNull(NonCanonical(parts[2]));
+        // A segment whose length is a multiple of four has no unused bits (an RSA-3072 signature).
+        var tried = 0;
         for (var index = 0; index < 3; index++)
         {
             var altered = NonCanonical(parts[index]);
             if (altered == null) continue;
+            tried++;
             var copy = (string[])parts.Clone();
             copy[index] = altered;
             World.Rejects(() => Jws.VerifyCompact(string.Join('.', copy), keys), "signature", "not base64url");
         }
+        Assert.True(tried > 0);
     }
 
     /// <summary>The segment with its last character's unused low bit set, or null when it has no unused bits.</summary>
