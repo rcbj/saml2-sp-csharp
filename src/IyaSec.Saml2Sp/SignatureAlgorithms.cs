@@ -160,7 +160,7 @@ public static class SignatureAlgorithms
     /// to <see cref="CryptoProvider.Iya"/>: ES256K, EdDSA and Ed25519, ML-DSA, SLH-DSA and the
     /// composites. The key has passed <see cref="JwkFits"/>. Never throws.
     /// </summary>
-    public static bool VerifyIya(string alg, Func<string, string?> member, byte[] input, byte[] signature)
+    internal static bool VerifyIya(string alg, Func<string, string?> member, byte[] input, byte[] signature)
     {
         try
         {
@@ -399,7 +399,26 @@ public static class SignatureAlgorithms
                     return ec.VerifyData(signedInfo, signature, method.Hash, DSASignatureFormat.Rfc3279DerSequence);
                 }
             }
-            var raw = SubjectPublicKey(certificate, method.Oid!);
+            return VerifyXmlSpki(methodUri, certificate.PublicKey.ExportSubjectPublicKeyInfo(), signedInfo, signature);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Verifies an ML-DSA or SLH-DSA XML SignatureValue over the canonical SignedInfo octets with a
+    /// DER subjectPublicKeyInfo, which must name that algorithm with absent parameters (RFC 9881,
+    /// RFC 9909). False for any other method. Never throws.
+    /// </summary>
+    public static bool VerifyXmlSpki(string methodUri, byte[] subjectPublicKeyInfo, byte[] signedInfo, byte[] signature)
+    {
+        try
+        {
+            var method = XmlMethodOf(methodUri);
+            if (method?.Oid == null) return false;
+            var raw = SubjectPublicKey(subjectPublicKeyInfo, method.Oid);
             if (raw == null) return false;
             if (MlDsas.TryGetValue(method.Kind, out var ml)) return VerifyMlDsa(ml, raw, signedInfo, signature, null);
             if (SlhDsas.TryGetValue(method.Kind, out var slh)) return VerifySlhDsa(slh, raw, signedInfo, signature);
@@ -411,10 +430,10 @@ public static class SignatureAlgorithms
         }
     }
 
-    /// <summary>The subjectPublicKey octets of a certificate whose AlgorithmIdentifier is <paramref name="oid"/> with absent parameters.</summary>
-    static byte[]? SubjectPublicKey(X509Certificate2 certificate, string oid)
+    /// <summary>The subjectPublicKey octets of a subjectPublicKeyInfo whose AlgorithmIdentifier is <paramref name="oid"/> with absent parameters.</summary>
+    static byte[]? SubjectPublicKey(byte[] subjectPublicKeyInfo, string oid)
     {
-        var reader = new AsnReader(certificate.PublicKey.ExportSubjectPublicKeyInfo(), AsnEncodingRules.DER);
+        var reader = new AsnReader(subjectPublicKeyInfo, AsnEncodingRules.DER);
         var spki = reader.ReadSequence();
         var algorithm = spki.ReadSequence();
         if (algorithm.ReadObjectIdentifier() != oid || algorithm.HasData) return null;
