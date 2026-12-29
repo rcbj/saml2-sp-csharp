@@ -104,7 +104,7 @@ public class CryptoProviderTests
         // SignedXml alone accepts it: the reference resolves to the object, whose digest matches.
         var plain = new System.Security.Cryptography.Xml.SignedXml(assertion.OwnerDocument!);
         plain.LoadXml(XmlUtil.One(assertion, XmlUtil.NsDsig, "Signature")!);
-        Assert.True(plain.CheckSignature(World.Idp.Certificate.GetRSAPublicKey()!));
+        Assert.True(plain.CheckSignature(System.Security.Cryptography.X509Certificates.RSACertificateExtensions.GetRSAPublicKey(World.Idp.Certificate)!));
         World.Rejects(() => Canon.VerifySigned(assertion, new[] { World.Idp.Certificate }, "the assertion"), "signature", "does not verify");
     }
 
