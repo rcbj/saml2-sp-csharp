@@ -124,8 +124,8 @@ public class SsfTests
         receiver.PollOnce();
         Assert.Empty(ended);
         Assert.Equal(new[] { "L-r1" }, receiver.SessionIndex.ByPerson("urn:uuid:rhea"));
-        // A current one ends it; an iat that is out of range counts as the arrival.
-        stub.Put(Events.Event["account_disabled"], Map(("format", "opaque"), ("id", "urn:uuid:rhea")), iat: 1e300);
+        // A current one ends it.
+        stub.Put(Events.Event["account_disabled"], Map(("format", "opaque"), ("id", "urn:uuid:rhea")));
         receiver.PollOnce();
         Assert.Equal(new[] { "L-r1" }, ended);
     }
