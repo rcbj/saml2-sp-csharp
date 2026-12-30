@@ -450,8 +450,21 @@ public sealed class SignalsReceiver
                 if (payload.TryGetValue("sub_id", out var subId) && subId != null) subjectSource = subId;
                 else if (pair.Value is Dictionary<string, object?> typed && typed.TryGetValue("subject", out var subject)) subjectSource = subject;
                 var subjectMap = Events.SubjectOf(subjectSource, issuer);
-                var sessions = SessionsFor(pair.Key, subjectMap, Cutoff(payload));
+                var cutoff = Cutoff(payload);
+                var sessions = SessionsFor(pair.Key, subjectMap, cutoff);
                 var ends = _endOn.Contains(pair.Key) && sessions.Count > 0;
+                if (ends)
+                {
+                    BeforeEnding?.Invoke();
+                    // The library's own removals first, so the sessions end
+                    // whatever the application's callback does. Each is taken
+                    // only if the index still tracks it from at or before the
+                    // cut-off: a sign-in re-added under the same local id since
+                    // it was selected is newer than the event, and stays.
+                    var newer = sessions.RemoveAll(localId => !Forget(localId, cutoff));
+                    if (newer > 0) _log.Info("ssf: kept " + newer + " session(s) signed in after the " + pair.Key + " event's cut-off");
+                    ends = sessions.Count > 0;
+                }
                 object? iat = null;
                 if (payload.TryGetValue("iat", out var iatRaw) && iatRaw is long or double) iat = iatRaw;
                 string? txn = payload.TryGetValue("txn", out var txnRaw) && txnRaw is string txnText ? txnText : null;
@@ -468,10 +481,8 @@ public sealed class SignalsReceiver
                 };
                 if (ends)
                 {
-                    // The library's own removals first, so the sessions end
-                    // whatever the application's callback does; a callback
-                    // that fails is logged, and the SET is still acknowledged.
-                    foreach (var localId in sessions) Forget(localId);
+                    // A callback that fails is logged, and the SET is still
+                    // acknowledged.
                     try
                     {
                         var failure = _onEnd(sessions, signal);
@@ -771,6 +782,20 @@ public sealed class SignalsReceiver
     {
     }
 #endif
+
+    // Called between selecting the sessions an event ends and ending them;
+    // a test re-adds a sign-in there.
+    internal Action? BeforeEnding { get; set; }
+
+    bool Forget(string localId, long cutoffMs)
+    {
+        lock (_trackGate)
+        {
+            if (!_index.TakeIfTrackedBy(localId, cutoffMs, out var record)) return false;
+            if (record != null) SubjectsGone(record);
+            return true;
+        }
+    }
 
     void Forget(string localId)
     {
