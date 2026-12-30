@@ -252,7 +252,7 @@ public class SsfTests
     }
 
     [Fact]
-    public void ASetWithAStringIatIsHandledAsTheTokenLibraryReadsIt()
+    public void ASetWithAStringIatIsAcceptedAndItsIatCountsAsTheArrival()
     {
         using var stub = new TxStub();
         var ended = new List<string>();
@@ -271,7 +271,9 @@ public class SsfTests
         receiver.PollOnce();
         receiver.PollOnce();
         Assert.Equal(fetches, Volatile.Read(ref stub.JwksFetches));
-        // Whatever the token library makes of it, the receiver does not fetch the keys again for it.
+        // The token library reads it, so it is not refused; the cut-off takes
+        // the arrival for a non-number, and the session ends.
+        Assert.Equal(new[] { "L-g1" }, ended);
         Assert.Equal("acked:" + jti, (stub.Acked.Contains(jti) ? "acked:" : "errs:" + System.Text.Json.JsonSerializer.Serialize(stub.Errs.GetValueOrDefault(jti)) + ":") + jti);
     }
 
