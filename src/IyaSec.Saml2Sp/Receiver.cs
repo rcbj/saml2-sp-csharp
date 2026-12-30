@@ -513,7 +513,7 @@ public sealed class SignalsReceiver
 
     // The latest tracked time (Unix ms) a session an event ends may have:
     // min(iat, arrival) + 60 s, so a SET delivered late does not end a sign-in
-    // made after the event. A missing, non-finite or out-of-range iat counts
+    // made after the event. A missing or out-of-range iat counts
     // as the arrival.
     internal static long Cutoff(Dictionary<string, object?> payload)
     {
@@ -532,7 +532,9 @@ public sealed class SignalsReceiver
     List<string> SessionsFor(string eventType, Dictionary<string, string> subject, long cutoffMs)
     {
         var found = SessionsFor(eventType, subject);
-        found.RemoveAll(localId => _index.TrackedAt(localId) is { } tracked && tracked > cutoffMs);
+        var excluded = found.RemoveAll(localId => _index.TrackedAt(localId) is { } tracked && tracked > cutoffMs);
+        // One line, a count only, so a lagging clock or a wrong iat shows.
+        if (excluded > 0) _log.Info("ssf: kept " + excluded + " session(s) signed in after the " + eventType + " event's cut-off");
         return found;
     }
 

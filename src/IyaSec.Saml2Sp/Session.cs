@@ -110,7 +110,10 @@ public sealed class MemorySessionIndex
             if (_sessions.TryGetValue(slot, out var previous))
             {
                 held.Node = previous.Node;
-                held.Tracked = previous.Tracked;
+                // The first-tracked time survives a re-add of the same sign-in
+                // (the same person and provider session); a local id reused
+                // for another sign-in is tracked from now.
+                if (previous.Person == held.Person && previous.IdpSession == held.IdpSession) held.Tracked = previous.Tracked;
                 Count(previous, -1);
             }
             else
