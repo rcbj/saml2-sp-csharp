@@ -521,7 +521,10 @@ public sealed class SignalsReceiver
         if (idpSession.Length > 0 && eventType == Events.Event["session_revoked"]) return _index.ByIdpSession(idpSession);
         if (subject.TryGetValue("person", out var person) && person.Length > 0) return _index.ByPerson(person);
         if (subject.TryGetValue("email", out var email) && email.Length > 0) return _index.ByEmail(email);
-        if (idpSession.Length > 0) return _index.ByIdpSession(idpSession);
+        // Naming only a provider session, an account-wide event ends every
+        // session of the people who own it (its own sessions when no owner is
+        // known).
+        if (idpSession.Length > 0) return _index.ByOwnersOfIdpSession(idpSession);
         return new List<string>();
     }
 

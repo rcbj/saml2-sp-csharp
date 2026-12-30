@@ -55,7 +55,7 @@ receiver.Start();
 receiver.Stop();
 ```
 
-The receiver discovers the transmitter, keeps one poll stream (`urn:ietf:rfc:8936`), and verifies each Security Event Token against the published JWKS. `Stop` waits until a poll already running has finished. By default a session ends on `session-revoked`, `account-disabled`, `account-purged`, `credential-compromise`, and `sessions-revoked`.
+The receiver discovers the transmitter, keeps one poll stream (`urn:ietf:rfc:8936`), and verifies each Security Event Token against the published JWKS. `Stop` waits until a poll already running has finished. By default a session ends on `session-revoked`, `account-disabled`, `account-purged`, `credential-compromise`, and `sessions-revoked`. Only session-revoked narrows to the session its subject names. Any other of these events ends every session of the person; when its subject names only a provider session, it ends every session of the people who own that provider session's sessions, or that provider session's own sessions when no owner is known.
 
 ## Thread safety
 

@@ -5,6 +5,8 @@
 
 The service provider holds no tokens: `Acs` returns the `SamlLogin` and the application keeps its own session. What the library itself holds is the **session index** of the Shared Signals receiver (`MemorySessionIndex`: for each tracked local session, the person, email address and IdP `SessionIndex` an event may name) and the **replay cache** (`IReplayCache`: the assertions already accepted, until they expire). This page lists how that state is protected, with every default.
 
+**An email address is trusted as the identity provider asserts it.** SAML and WS-Federation attributes carry no `email_verified`, so an email attribute (or an email-format NameID) in an assertion this library has verified is used to find the sessions an event names by address. An application that does not trust its identity provider's addresses should name people by subject instead.
+
 **A fresh install needs nothing new**: everything below that is on works without an external service, package, key or setting.
 
 ## Defaults

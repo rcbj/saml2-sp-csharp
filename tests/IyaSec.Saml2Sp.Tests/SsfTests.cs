@@ -80,6 +80,52 @@ public class SsfTests
     }
 
     [Fact]
+    public void AnAccountWideEventNamingOnlyAProviderSessionEndsEverySessionOfItsOwners()
+    {
+        using var stub = new TxStub();
+        var ended = new List<string>();
+        var receiver = SignalsReceiver.Create(new ReceiverOptions
+        {
+            Transmitter = stub.Url,
+            PollIntervalMs = 60000,
+            Log = new QuietLog(),
+            OnEndSessions = (ids, _) => { lock (ended) ended.AddRange(ids); return null; },
+        });
+        receiver.Start();
+        receiver.Stop();
+        receiver.Track("L-f1", LoginOf("fay", "IDP-F1"), null);
+        receiver.Track("L-f2", LoginOf("fay", "IDP-F2"), null);
+        receiver.Track("L-g1", LoginOf("gus", "IDP-G1"), null);
+        // A sign-in that named nobody.
+        receiver.Track("L-n1", new SamlLogin { NameId = "", SessionIndex = "IDP-N1", Attributes = new Dictionary<string, List<string>>() }, null);
+        Dictionary<string, object?> Only(string session) => Map(("format", "complex"), ("session", Map(("format", "opaque"), ("id", session))));
+        stub.Put(Events.Event["account_disabled"], Only("IDP-F1"));
+        receiver.PollOnce();
+        Assert.Equal(new[] { "L-f1", "L-f2" }, ended.OrderBy(x => x, StringComparer.Ordinal));
+        Assert.Equal(new[] { "L-g1" }, receiver.SessionIndex.ByPerson("urn:uuid:gus"));
+        // No known owner: the provider session's own sessions.
+        ended.Clear();
+        stub.Put(Events.Event["account_disabled"], Only("IDP-N1"));
+        receiver.PollOnce();
+        Assert.Equal(new[] { "L-n1" }, ended);
+        // A provider session shared by an owner and a sign-in that named
+        // nobody: the owner's sessions and the ownerless one all end.
+        receiver.Track("L-m1", LoginOf("gus", "IDP-M"), null);
+        receiver.Track("L-m2", new SamlLogin { NameId = "", SessionIndex = "IDP-M", Attributes = new Dictionary<string, List<string>>() }, null);
+        ended.Clear();
+        stub.Put(Events.Event["account_disabled"], Only("IDP-M"));
+        receiver.PollOnce();
+        Assert.Equal(new[] { "L-g1", "L-m1", "L-m2" }, ended.OrderBy(x => x, StringComparer.Ordinal));
+        // session-revoked still narrows to the session it names.
+        receiver.Track("L-f1", LoginOf("fay", "IDP-F1"), null);
+        receiver.Track("L-f2", LoginOf("fay", "IDP-F2"), null);
+        ended.Clear();
+        stub.Put(Events.Event["session_revoked"], Only("IDP-F1"));
+        receiver.PollOnce();
+        Assert.Equal(new[] { "L-f1" }, ended);
+    }
+
+    [Fact]
     public void TheSessionsEndBeforeTheCallbackAndAFailingCallbackStillAcknowledges()
     {
         using var stub = new TxStub();

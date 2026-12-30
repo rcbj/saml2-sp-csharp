@@ -230,6 +230,24 @@ public sealed class MemorySessionIndex
         return Find(session => session.IdpSession == wanted);
     }
 
+    /// <summary>
+    /// Every session of the people who own this provider session's sessions, and the provider
+    /// session's own sessions (one with no known owner still ends).
+    /// </summary>
+    internal List<string> ByOwnersOfIdpSession(string idpSession)
+    {
+        var wanted = Hash("i\0" + idpSession);
+        HashSet<string> owners;
+        lock (_gate)
+        {
+            owners = _sessions.Values.Where(held => held.IdpSession == wanted && held.Person.Length > 0).Select(held => held.Person).ToHashSet(StringComparer.Ordinal);
+        }
+        // The provider session's own sessions too, so one with no known owner
+        // still ends.
+        if (owners.Count == 0) return Find(session => session.IdpSession == wanted);
+        return Find(session => session.IdpSession == wanted || owners.Contains(session.Person));
+    }
+
     public static SessionRecord TrackedFrom(string localId, SamlLogin login, string? subjectAttribute, DateTimeOffset? expiresAt)
     {
         var attribute = string.IsNullOrEmpty(subjectAttribute) ? DefaultSubjectAttribute : subjectAttribute;
