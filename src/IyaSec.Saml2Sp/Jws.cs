@@ -30,6 +30,14 @@ public static class Jws
         }
         if (header is not Dictionary<string, object?> headerObj || payload is not Dictionary<string, object?> payloadObj)
             throw new SamlException("signature", "the SET's header or payload is not a JSON object");
+        // A date the token library cannot read would fail the signature check
+        // and send the receiver to fetch the keys again: refused here instead,
+        // as a malformed SET.
+        foreach (var claim in new[] { "iat", "nbf", "exp" })
+        {
+            if (payloadObj.TryGetValue(claim, out var date) && !ReadableDate(date))
+                throw new SamlException("validation", "the SET's " + claim + " is a number this receiver cannot read");
+        }
         var alg = headerObj.TryGetValue("alg", out var algRaw) && algRaw is string algText ? algText : "";
         var kty = SignatureAlgorithms.JwsKeyType(alg);
         if (kty == null)
@@ -66,6 +74,16 @@ public static class Jws
         if (JoseProviders.VerifyCompact(token, alg, fitting) >= 0) return (headerObj, payloadObj);
         throw new SamlException("signature", "the SET's signature does not verify against the transmitter's keys");
     }
+
+    // A JSON number the token library reads as a date: an integer, or a
+    // fraction within the range of a 64-bit integer. Any other type is left
+    // to the claim checks.
+    static bool ReadableDate(object? value) => value switch
+    {
+        double fraction => double.IsFinite(fraction) && fraction > -9.2e18 && fraction < 9.2e18,
+        float or decimal => false,
+        _ => true,
+    };
 
     /// <summary>Strict base64url (RFC 7515 section 2): the URL-safe alphabet, no padding, and zero unused bits.</summary>
     static byte[] Decode(string value, string what) =>

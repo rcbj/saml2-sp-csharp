@@ -91,6 +91,9 @@ public static class Events
         var one = Simple(obj, issuer);
         var outMap = new Dictionary<string, string>();
         if (one.TryGetValue("sub", out var oneSub) && oneSub.Length > 0) outMap["person"] = oneSub;
+        // A bare opaque identifier names the person (their sub), never a
+        // session: only a complex subject's "session" names one.
+        else if (one.TryGetValue("opaque", out var bare) && bare.Length > 0) outMap["person"] = bare;
         if (one.TryGetValue("email", out var oneEmail) && oneEmail.Length > 0) outMap["email"] = oneEmail;
         return outMap;
     }

@@ -379,23 +379,6 @@ public class ConcurrencyTests
     // ---- The demo ----
 
     [Fact]
-    public void Concurrency_demo_an_unmatched_session_revoked_ends_only_the_named_persons_sessions()
-    {
-        var index = new MemorySessionIndex();
-        index.Add(MemorySessionIndex.TrackedFrom("L-alice", SsfTests.LoginOf("alice", "assertion-id-1"), null, null));
-        index.Add(MemorySessionIndex.TrackedFrom("L-bob", SsfTests.LoginOf("bob", "assertion-id-2"), null, null));
-        SignalEvent Revoked(Dictionary<string, string> subject) => new() { Type = Events.Event["session_revoked"], Subject = subject };
-        Assert.Equal(new[] { "L-alice" }, DemoEvents.UnmatchedRevocation(Revoked(new() { ["person"] = "urn:uuid:alice", ["idp_session"] = "sign-on-1" }), index));
-        Assert.Equal(new[] { "L-bob" }, DemoEvents.UnmatchedRevocation(Revoked(new() { ["email"] = "BOB@example.com" }), index));
-        Assert.Empty(DemoEvents.UnmatchedRevocation(Revoked(new() { ["person"] = "urn:uuid:carol" }), index));
-        Assert.Empty(DemoEvents.UnmatchedRevocation(Revoked(new()), index));
-        var matched = Revoked(new() { ["person"] = "urn:uuid:alice" });
-        matched.Sessions.Add("L-alice");
-        Assert.Empty(DemoEvents.UnmatchedRevocation(matched, index));
-        Assert.Empty(DemoEvents.UnmatchedRevocation(new SignalEvent { Type = Events.Event["credential_change"], Subject = new() { ["person"] = "urn:uuid:alice" } }, index));
-    }
-
-    [Fact]
     public void Concurrency_demo_live_events_are_capped()
     {
         var events = new Queue<(string Type, string Jti)>();

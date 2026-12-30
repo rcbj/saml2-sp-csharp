@@ -5,6 +5,16 @@
 
 The service provider holds no tokens: `Acs` returns the `SamlLogin` and the application keeps its own session. What the library itself holds is the **session index** of the Shared Signals receiver (`MemorySessionIndex`: for each tracked local session, the person, email address and IdP `SessionIndex` an event may name) and the **replay cache** (`IReplayCache`: the assertions already accepted, until they expire). This page lists how that state is protected, with every default.
 
+**An email address is trusted as the identity provider asserts it.** SAML and WS-Federation attributes carry no `email_verified`, so address-only events are matched against the asserted address: an email attribute (or an email-format NameID) in an assertion this library has verified. An application that does not trust its identity provider's addresses should name people by subject instead.
+
+## Which sessions an event ends
+
+1. Only session-revoked narrows to the provider session its subject names.
+2. Any other ending event names a person (an `iss_sub` subject, or a bare `opaque` id: the person's subject, never a session) and ends every session of that person.
+3. An event naming only an address ends the sessions whose asserted address it is.
+4. A late event keeps a newer sign-in: it ends only sessions the index tracked at or before `min(iat, arrival) + 60 s`. A missing or out-of-range `iat` counts as the arrival; a SET whose `iat` is a number the token library cannot read is refused as malformed. Each event that keeps a session this way logs one line with the count.
+5. An account-wide event whose subject names only a provider session ends every session of the people who own that provider session's sessions, and that provider session's own sessions.
+
 **A fresh install needs nothing new**: everything below that is on works without an external service, package, key or setting.
 
 ## Defaults

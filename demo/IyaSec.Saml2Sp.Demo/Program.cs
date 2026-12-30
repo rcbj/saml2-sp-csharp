@@ -349,22 +349,11 @@ void StartReceiver(ServiceProvider sp)
 }
 
 // Records an accepted Shared Signals event for GET /live-status; every signed-in
-// user sees the list. iya-sts main may set the assertion's SessionIndex to the
-// assertion id, while the CAEP session-revoked subject names the sign-on session,
-// so the index finds nobody and OnEndSessions is not asked to end this login.
-// Then this demo ends the sessions of the PERSON (or email) the event names, and
-// nobody else's. That is demo code: the library matches as the specification says.
+// user sees the list. Which sessions an event ends is the receiver's decision
+// alone: a session-revoked that matched no tracked session ends nothing here.
 Exception? Remember(SignalEvent evt)
 {
-    var current = receiver;
-    var ended = DemoEvents.UnmatchedRevocation(evt, current?.SessionIndex);
-    lock (sessionsGate)
-    {
-        DemoEvents.Record(events, evt);
-        foreach (var id in ended) sessions.Remove(id);
-    }
-    foreach (var id in ended) current?.Untrack(id);
-    if (ended.Count > 0) Console.WriteLine("ssf: session-revoked matched no provider session; ended " + ended.Count + " local session(s) of the person it names");
+    lock (sessionsGate) DemoEvents.Record(events, evt);
     return null;
 }
 
@@ -1050,22 +1039,5 @@ public static class DemoEvents
     {
         events.Enqueue((evt.Type, evt.Jti));
         while (events.Count > MaxLiveEvents) events.Dequeue();
-    }
-
-    /// <summary>
-    /// The local sessions a session-revoked that matched no provider session
-    /// is about: those of the person, or else the email, its subject names.
-    /// An event that names neither, or names someone not signed in here, ends
-    /// nothing.
-    /// </summary>
-    public static List<string> UnmatchedRevocation(SignalEvent evt, MemorySessionIndex? index)
-    {
-        var found = new List<string>();
-        if (index == null || evt.Type != Events.Event["session_revoked"] || evt.Sessions.Count > 0) return found;
-        if (evt.Subject.TryGetValue("person", out var person) && person.Length > 0) found.AddRange(index.ByPerson(person));
-        if (evt.Subject.TryGetValue("email", out var email) && email.Length > 0)
-            foreach (var id in index.ByEmail(email))
-                if (!found.Contains(id)) found.Add(id);
-        return found;
     }
 }
