@@ -389,7 +389,10 @@ public class PepTests
                         ["assertionKey"] = EcKey(dir, phase + ".pem"),
                         ["pdpUrl"] = server.Origin + "/realm/azn",
                         ["heartbeatIntervalMs"] = 60000,
-                        ["pollIntervalMs"] = 60000,
+                        // The PEP's smallest interval: the policy is pulled once
+                        // as the PEP starts, and a pull that failed is retried
+                        // well within WaitHeld's wait rather than after it.
+                        ["pollIntervalMs"] = 1000,
                         ["decisionRecords"] = false,
                         ["supportedObligations"] = Strings(table.TryGetValue("supportedObligations", out var obligations) ? obligations : null),
                     },
