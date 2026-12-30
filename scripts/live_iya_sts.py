@@ -7,7 +7,9 @@ Starts the latest main branch of iya-sts in memory mode, with persistence and
 clustering off and no request workers, unless IYA_STS_URL is already set.
 Registers the demo, signs in through it (SAML 2.0 Web Browser SSO), emits a
 credential-change and a session-revoked event, and requires the demo's
-/live-status to show both. The second one also ends the local session.
+/live-status to show both, then emits RISC account-disabled for the test
+account (risc.subjectFormat iss_sub: the person's sub, which the demo indexes
+as the nameidentifier) and requires it to end the local session.
 
 The order is the one a user follows: install, build, run. The checkout is
 copied to a scratch build context (never .git, bin, obj or demo/generated) and
@@ -28,9 +30,8 @@ and a policy change on the signal stream. This script reads the saved chain
 for its own HTTPS client.
 
 iya-sts main may set the assertion SessionIndex to the assertion id. The CAEP
-session-revoked subject names the sign-on session, so the index finds nobody.
-The demo then ends its one session from the event handler (Remember in
-demo/IyaSec.Saml2Sp.Demo/Program.cs); that is demo code, not the library.
+session-revoked subject names the sign-on session, so the index may find
+nobody and the demo ends nothing; the check requires it to be received.
 
 The unit suite stays `docker build --target test`. This file is the live half.
 It uses the host's standard-library Python and Docker.
@@ -72,6 +73,8 @@ STS_REPO = "https://github.com/rcbj/iya-sts.git"
 CAEP = "https://schemas.openid.net/secevent/caep/event-type/"
 CREDENTIAL_CHANGE = CAEP + "credential-change"
 SESSION_REVOKED = CAEP + "session-revoked"
+RISC = "https://schemas.openid.net/secevent/risc/event-type/"
+ACCOUNT_DISABLED = RISC + "account-disabled"
 FORBIDDEN_PORTS = {3000, 8081, *range(18481, 18496)}
 PROTECTED_CONTAINERS = {"iya-sts-live-main", "iya-sts-live-probe", "iya-sts-test-runner"}
 PROTECTED_PREFIXES = ("sts", "openbao", "xacml-pep")
@@ -547,6 +550,21 @@ def emit(client, sts_origin, token, session_id, event_type):
     print(f"emitted {event_type}: {message or json.dumps(parsed)[:200]}", flush=True)
 
 
+def emit_risc(client, sts_origin, token, username, event_type):
+    # iya-sts names a RISC account subject in risc.subjectFormat, iss_sub by
+    # default: the person's sub, which is the person the demo indexes.
+    status, parsed = admin_json(client, sts_origin, token, "POST", "/admin-api/risc/emit", {
+        "account_id": username,
+        "type": event_type,
+    })
+    if status != 200 or parsed.get("ok") is False:
+        raise RuntimeError(f"emitting RISC {event_type} answered {status}: {json.dumps(parsed)[:500]}")
+    message = str(parsed.get("message") or "")
+    if "Nothing was sent" in message:
+        raise RuntimeError(f"emitting RISC {event_type} reached no stream: {message}")
+    print(f"emitted RISC {event_type}: {message or json.dumps(parsed)[:200]}", flush=True)
+
+
 def wait_for(driver, predicate, what):
     deadline = time.time() + 30
     last = None
@@ -1002,12 +1020,22 @@ def main():
             "credential-change while still signed in",
         )
         emit(client, sts_origin, token, session_id, "session-revoked")
+        # The session-revoked names the sign-on session, which the demo may not
+        # have indexed: it is required to be received, not to end anything.
+        wait_for(
+            driver,
+            lambda row: any(item.get("type") == SESSION_REVOKED for item in row.get("events") or []),
+            "session-revoked to be received",
+        )
+        # A matched ending event: account-disabled names the person the demo
+        # indexed, so the receiver ends the session.
+        emit_risc(client, sts_origin, token, username, "account-disabled")
         finished = wait_for(
             driver,
             lambda row: row.get("signedIn") is False and any(
-                item.get("type") == SESSION_REVOKED for item in row.get("events") or []
+                item.get("type") == ACCOUNT_DISABLED for item in row.get("events") or []
             ),
-            "session-revoked to end the local session",
+            "account-disabled to end the local session",
         )
         result = {"ok": True, "subject": signed_in.get("subject"), "idpCaInImage": chain_count, "events": finished.get("events")}
         if pep:

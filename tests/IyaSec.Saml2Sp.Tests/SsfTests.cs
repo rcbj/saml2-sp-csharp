@@ -80,6 +80,72 @@ public class SsfTests
     }
 
     [Fact]
+    public void AnAccountWideEventNamingABareOpaqueIdEndsThatPersonsSessions()
+    {
+        using var stub = new TxStub();
+        var ended = new List<string>();
+        var receiver = SignalsReceiver.Create(new ReceiverOptions
+        {
+            Transmitter = stub.Url,
+            PollIntervalMs = 60000,
+            Log = new QuietLog(),
+            OnEndSessions = (ids, _) => { lock (ended) ended.AddRange(ids); return null; },
+        });
+        receiver.Start();
+        receiver.Stop();
+        receiver.Track("L-p1", LoginOf("pia", "IDP-P1"), null);
+        receiver.Track("L-p2", LoginOf("pia", "IDP-P2"), null);
+        receiver.Track("L-q1", LoginOf("quinn", "urn:uuid:pia"), null);
+        stub.Put(Events.Event["account_disabled"], Map(("format", "opaque"), ("id", "urn:uuid:pia")));
+        receiver.PollOnce();
+        // The person's sessions, and not a session whose provider id is that value.
+        Assert.Equal(new[] { "L-p1", "L-p2" }, ended.OrderBy(x => x, StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void ALateSetKeepsASignInMadeAfterIt()
+    {
+        using var stub = new TxStub();
+        var ended = new List<string>();
+        var receiver = SignalsReceiver.Create(new ReceiverOptions
+        {
+            Transmitter = stub.Url,
+            PollIntervalMs = 60000,
+            Log = new QuietLog(),
+            OnEndSessions = (ids, _) => { lock (ended) ended.AddRange(ids); return null; },
+        });
+        receiver.Start();
+        receiver.Stop();
+        receiver.Track("L-r1", LoginOf("rhea", "IDP-R1"), null);
+        // Issued ten minutes ago and delivered now: the sign-in made since
+        // is newer than the event and is kept.
+        var tenMinutesAgo = DateTimeOffset.UtcNow.AddMinutes(-10).ToUnixTimeSeconds();
+        stub.Put(Events.Event["account_disabled"], Map(("format", "opaque"), ("id", "urn:uuid:rhea")), iat: tenMinutesAgo);
+        receiver.PollOnce();
+        Assert.Empty(ended);
+        Assert.Equal(new[] { "L-r1" }, receiver.SessionIndex.ByPerson("urn:uuid:rhea"));
+        // A current one ends it; an iat that is out of range counts as the arrival.
+        stub.Put(Events.Event["account_disabled"], Map(("format", "opaque"), ("id", "urn:uuid:rhea")), iat: 1e300);
+        receiver.PollOnce();
+        Assert.Equal(new[] { "L-r1" }, ended);
+    }
+
+    [Fact]
+    public void TheCutOffIsTheEarlierOfIatAndArrivalPlusAMinute()
+    {
+        var before = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var past = DateTimeOffset.UtcNow.AddMinutes(-10).ToUnixTimeSeconds();
+        Assert.Equal(past * 1000 + 60_000, SignalsReceiver.Cutoff(new() { ["iat"] = past }));
+        foreach (var odd in new object?[] { null, double.NaN, double.PositiveInfinity, -5L, 1e300, "123", (double)(DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeSeconds()) })
+        {
+            var payload = new Dictionary<string, object?>();
+            if (odd != null) payload["iat"] = odd;
+            var cut = SignalsReceiver.Cutoff(payload);
+            Assert.InRange(cut, before + 60_000, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 60_000);
+        }
+    }
+
+    [Fact]
     public void AnAccountWideEventNamingOnlyAProviderSessionEndsEverySessionOfItsOwners()
     {
         using var stub = new TxStub();
@@ -377,7 +443,7 @@ sealed class TxStub : IDisposable
         Url = _server.Origin;
     }
 
-    public string Put(string eventType, Dictionary<string, object?> subId, Dictionary<string, object?>? extra = null, RSA? key = null, string aud = "", string iss = "")
+    public string Put(string eventType, Dictionary<string, object?> subId, Dictionary<string, object?>? extra = null, RSA? key = null, string aud = "", string iss = "", object? iat = null)
     {
         key ??= World.Tx;
         if (aud.Length == 0) aud = "my-app";
@@ -391,7 +457,7 @@ sealed class TxStub : IDisposable
             ["iss"] = iss,
             ["aud"] = aud,
             ["jti"] = jti,
-            ["iat"] = 1,
+            ["iat"] = iat ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
             ["sub_id"] = subId,
             ["events"] = new Dictionary<string, object?> { [eventType] = ev },
         }, key);

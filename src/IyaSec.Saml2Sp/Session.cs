@@ -36,6 +36,9 @@ public sealed class MemorySessionIndex
         public string Email = "";
         public string IdpSession = "";
         public long Until;
+        // When this index first tracked the session (Unix ms): an event
+        // ends only sessions tracked at or before its cut-off.
+        public long Tracked;
         public LinkedListNode<string>? Node;
     }
 
@@ -99,6 +102,7 @@ public sealed class MemorySessionIndex
             Email = email.Length == 0 ? "" : Hash("e\0" + email),
             IdpSession = session.IdpSession.Length == 0 ? "" : Hash("i\0" + session.IdpSession),
             Until = until,
+            Tracked = now,
         };
         var dropped = new List<(string Slot, string Sealed)>();
         lock (_gate)
@@ -106,6 +110,7 @@ public sealed class MemorySessionIndex
             if (_sessions.TryGetValue(slot, out var previous))
             {
                 held.Node = previous.Node;
+                held.Tracked = previous.Tracked;
                 Count(previous, -1);
             }
             else
@@ -242,10 +247,16 @@ public sealed class MemorySessionIndex
         {
             owners = _sessions.Values.Where(held => held.IdpSession == wanted && held.Person.Length > 0).Select(held => held.Person).ToHashSet(StringComparer.Ordinal);
         }
-        // The provider session's own sessions too, so one with no known owner
-        // still ends.
+        // The provider session's own sessions too, whether or not an owner is known.
         if (owners.Count == 0) return Find(session => session.IdpSession == wanted);
         return Find(session => session.IdpSession == wanted || owners.Contains(session.Person));
+    }
+
+    /// <summary>When the index first tracked this session (Unix ms), or null when it holds none.</summary>
+    internal long? TrackedAt(string localId)
+    {
+        var slot = Hash(localId);
+        lock (_gate) return _sessions.TryGetValue(slot, out var held) ? held.Tracked : null;
     }
 
     public static SessionRecord TrackedFrom(string localId, SamlLogin login, string? subjectAttribute, DateTimeOffset? expiresAt)

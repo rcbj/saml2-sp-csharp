@@ -450,7 +450,7 @@ public sealed class SignalsReceiver
                 if (payload.TryGetValue("sub_id", out var subId) && subId != null) subjectSource = subId;
                 else if (pair.Value is Dictionary<string, object?> typed && typed.TryGetValue("subject", out var subject)) subjectSource = subject;
                 var subjectMap = Events.SubjectOf(subjectSource, issuer);
-                var sessions = SessionsFor(pair.Key, subjectMap);
+                var sessions = SessionsFor(pair.Key, subjectMap, Cutoff(payload));
                 var ends = _endOn.Contains(pair.Key) && sessions.Count > 0;
                 object? iat = null;
                 if (payload.TryGetValue("iat", out var iatRaw) && iatRaw is long or double) iat = iatRaw;
@@ -509,6 +509,31 @@ public sealed class SignalsReceiver
             return;
         }
         throw new SamlException("validation", "the SET carries no events");
+    }
+
+    // The latest tracked time (Unix ms) a session an event ends may have:
+    // min(iat, arrival) + 60 s, so a SET delivered late does not end a sign-in
+    // made after the event. A missing, non-finite or out-of-range iat counts
+    // as the arrival.
+    internal static long Cutoff(Dictionary<string, object?> payload)
+    {
+        var arrival = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var at = arrival;
+        double seconds = double.NaN;
+        if (payload.TryGetValue("iat", out var raw))
+        {
+            if (raw is long whole) seconds = whole;
+            else if (raw is double fraction) seconds = fraction;
+        }
+        if (double.IsFinite(seconds) && seconds > 0 && seconds < 253_402_300_799) at = Math.Min(arrival, (long)(seconds * 1000));
+        return at + 60_000;
+    }
+
+    List<string> SessionsFor(string eventType, Dictionary<string, string> subject, long cutoffMs)
+    {
+        var found = SessionsFor(eventType, subject);
+        found.RemoveAll(localId => _index.TrackedAt(localId) is { } tracked && tracked > cutoffMs);
+        return found;
     }
 
     List<string> SessionsFor(string eventType, Dictionary<string, string> subject)
