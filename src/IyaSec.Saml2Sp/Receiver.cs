@@ -69,6 +69,7 @@ public sealed class SignalsReceiver
     readonly Dictionary<string, List<Func<SignalEvent, Exception?>>> _handlers = new();
 
     const int MaxSubjectCalls = 1000;
+    readonly object _trackGate = new();
 #if IYA_PEP
     Pep? _pep;
 #endif
@@ -108,6 +109,9 @@ public sealed class SignalsReceiver
         _eventsRequested = new List<string>(opt.EventsRequested ?? Events.DefaultEventsRequested());
         _endOn = new HashSet<string>(opt.EndOn ?? Events.DefaultEndingEvents());
         _index = opt.SessionIndex ?? new MemorySessionIndex();
+        // A session that expires in the index (or that its bound drops) leaves
+        // the stream as an untracked one does.
+        _index.Dropped += SubjectsGone;
         _subjectAttribute = opt.SubjectAttribute;
         _description = opt.Description;
         _pollIntervalMs = opt.PollIntervalMs <= 0 ? 5000 : opt.PollIntervalMs;
@@ -159,9 +163,16 @@ public sealed class SignalsReceiver
     public void Track(string localId, SamlLogin login, DateTimeOffset? expiresAt)
     {
         var record = MemorySessionIndex.TrackedFrom(localId, login, _subjectAttribute, expiresAt);
-        _index.Add(record);
-        if (!_addSubjects) return;
-        foreach (var (kind, value) in Identifiers(record)) QueueSubject(true, kind, value);
+        // The add and its Add Subject calls, and a removal and its decision to
+        // send Remove Subject, are one step each under _trackGate: a Remove
+        // decided while this person had no session can never be queued after
+        // the Add of a session tracked meanwhile.
+        lock (_trackGate)
+        {
+            _index.Add(record);
+            if (!_addSubjects) return;
+            foreach (var (kind, value) in Identifiers(record)) QueueSubject(true, kind, value);
+        }
     }
 
     public void Untrack(string localId) => Forget(localId);
@@ -457,22 +468,22 @@ public sealed class SignalsReceiver
                 };
                 if (ends)
                 {
+                    // The library's own removals first, so the sessions end
+                    // whatever the application's callback does; a callback
+                    // that fails is logged, and the SET is still acknowledged.
+                    foreach (var localId in sessions) Forget(localId);
                     try
                     {
                         var failure = _onEnd(sessions, signal);
                         if (failure != null)
                         {
-                            _log.Error("ssf: onEndSessions threw for " + pair.Key + " (SET " + jti + " is still acknowledged): " + failure.Message);
-                            signal.Ended = false;
+                            _log.Error("ssf: onEndSessions threw for " + pair.Key + " (the sessions are ended and SET " + jti + " is still acknowledged): " + failure.Message);
                         }
                     }
                     catch (Exception ex)
                     {
-                        _log.Error("ssf: onEndSessions threw for " + pair.Key + " (SET " + jti + " is still acknowledged): " + ex.Message);
-                        signal.Ended = false;
+                        _log.Error("ssf: onEndSessions threw for " + pair.Key + " (the sessions are ended and SET " + jti + " is still acknowledged): " + ex.Message);
                     }
-                    if (signal.Ended)
-                        foreach (var localId in sessions) Forget(localId);
                 }
                 List<Func<SignalEvent, Exception?>> handlers;
                 lock (_mu)
@@ -503,13 +514,14 @@ public sealed class SignalsReceiver
     List<string> SessionsFor(string eventType, Dictionary<string, string> subject)
     {
         if (eventType == Events.Event["verification"] || eventType == Events.Event["stream_updated"]) return new List<string>();
-        if (subject.TryGetValue("idp_session", out var idpSession) && idpSession.Length > 0)
-        {
-            var found = _index.ByIdpSession(idpSession);
-            if (found.Count > 0 || eventType == Events.Event["session_revoked"]) return found;
-        }
+        // Only a session-revoked narrows to the session the subject names; an
+        // account-wide event ends every session of the person, even when its
+        // subject also names one session.
+        var idpSession = subject.TryGetValue("idp_session", out var named) ? named : "";
+        if (idpSession.Length > 0 && eventType == Events.Event["session_revoked"]) return _index.ByIdpSession(idpSession);
         if (subject.TryGetValue("person", out var person) && person.Length > 0) return _index.ByPerson(person);
         if (subject.TryGetValue("email", out var email) && email.Length > 0) return _index.ByEmail(email);
+        if (idpSession.Length > 0) return _index.ByIdpSession(idpSession);
         return new List<string>();
     }
 
@@ -732,12 +744,23 @@ public sealed class SignalsReceiver
 
     void Forget(string localId)
     {
-        var record = _index.Take(localId);
-        if (record == null || !_addSubjects) return;
-        foreach (var (kind, value) in Identifiers(record))
+        lock (_trackGate)
         {
-            var others = kind == "email" ? _index.ByEmail(value) : _index.ByPerson(value);
-            if (others.Count == 0) QueueSubject(false, kind, value);
+            var record = _index.Take(localId);
+            if (record != null) SubjectsGone(record);
+        }
+    }
+
+    void SubjectsGone(SessionRecord record)
+    {
+        if (!_addSubjects) return;
+        lock (_trackGate)
+        {
+            foreach (var (kind, value) in Identifiers(record))
+            {
+                var others = kind == "email" ? _index.HoldsEmail(value) : _index.HoldsPerson(value);
+                if (!others) QueueSubject(false, kind, value);
+            }
         }
     }
 

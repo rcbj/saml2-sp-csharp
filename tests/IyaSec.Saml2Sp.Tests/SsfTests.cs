@@ -46,6 +46,71 @@ public class SsfTests
     }
 
     [Fact]
+    public void AnAccountWideEventWithASessionInItsSubjectEndsEverySessionOfThePerson()
+    {
+        using var stub = new TxStub();
+        var ended = new List<string>();
+        var receiver = SignalsReceiver.Create(new ReceiverOptions
+        {
+            Transmitter = stub.Url,
+            PollIntervalMs = 60000,
+            Log = new QuietLog(),
+            OnEndSessions = (ids, _) => { lock (ended) ended.AddRange(ids); return null; },
+        });
+        receiver.Start();
+        receiver.Stop();
+        receiver.Track("L-d1", LoginOf("dora", "IDP-D1"), null);
+        receiver.Track("L-d2", LoginOf("dora", "IDP-D2"), null);
+        receiver.Track("L-e1", LoginOf("eve", "IDP-E1"), null);
+        Dictionary<string, object?> Complex(string who, string session) =>
+            Map(("format", "complex"), ("user", Map(("format", "iss_sub"), ("iss", stub.Url), ("sub", "urn:uuid:" + who))), ("session", Map(("format", "opaque"), ("id", session))));
+        // session-revoked narrows to the session it names...
+        stub.Put(Events.Event["session_revoked"], Complex("dora", "IDP-D1"));
+        receiver.PollOnce();
+        Assert.Equal(new[] { "L-d1" }, ended);
+        // Acknowledged, so it is not delivered again.
+        receiver.PollOnce();
+        receiver.Track("L-d1", LoginOf("dora", "IDP-D1"), null);
+        ended.Clear();
+        // ...an account-wide event does not, though its subject names one session.
+        stub.Put(Events.Event["account_disabled"], Complex("dora", "IDP-D1"));
+        receiver.PollOnce();
+        Assert.Equal(new[] { "L-d1", "L-d2" }, ended.OrderBy(x => x, StringComparer.Ordinal));
+        Assert.Equal(new[] { "L-e1" }, receiver.SessionIndex.ByPerson("urn:uuid:eve"));
+    }
+
+    [Fact]
+    public void TheSessionsEndBeforeTheCallbackAndAFailingCallbackStillAcknowledges()
+    {
+        using var stub = new TxStub();
+        var calls = 0;
+        var trackedDuring = true;
+        SignalsReceiver? receiver = null;
+        receiver = SignalsReceiver.Create(new ReceiverOptions
+        {
+            Transmitter = stub.Url,
+            PollIntervalMs = 60000,
+            Log = new QuietLog(),
+            OnEndSessions = (_, _) =>
+            {
+                Interlocked.Increment(ref calls);
+                trackedDuring = receiver!.SessionIndex.ByPerson("urn:uuid:fred").Count > 0;
+                throw new InvalidOperationException("the application failed");
+            },
+        });
+        receiver.Start();
+        receiver.Stop();
+        receiver.Track("L-f1", LoginOf("fred", "IDP-F1"), null);
+        stub.Put(Events.Event["account_disabled"], Map(("format", "iss_sub"), ("iss", stub.Url), ("sub", "urn:uuid:fred")));
+        receiver.PollOnce();
+        receiver.PollOnce();
+        receiver.PollOnce();
+        Assert.Equal(1, calls);
+        Assert.False(trackedDuring);
+        Assert.Empty(receiver.SessionIndex.ByPerson("urn:uuid:fred"));
+    }
+
+    [Fact]
     public void SharedSignals()
     {
         using var stub = new TxStub();

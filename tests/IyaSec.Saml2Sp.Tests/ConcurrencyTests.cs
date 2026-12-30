@@ -155,7 +155,9 @@ public class ConcurrencyTests
             }
         });
         Assert.Equal(1, won);
-        Assert.Equal(Users, store.Calls);
+        // One call per presentation under the hashed key, and the winner's
+        // one more under the raw key of earlier versions (LegacyReplayKeys).
+        Assert.Equal(Users + 1, store.Calls);
     }
 
     [Fact]
