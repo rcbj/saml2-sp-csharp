@@ -87,6 +87,9 @@ public sealed class MemorySessionIndex
     /// </summary>
     public event Action<SessionRecord>? Dropped;
 
+    // A test's clock for the first-tracked time; null is the real one.
+    internal Func<long>? TrackClock { get; set; }
+
     public void Add(SessionRecord session)
     {
         var email = session.Email.ToLowerInvariant();
@@ -102,7 +105,7 @@ public sealed class MemorySessionIndex
             Email = email.Length == 0 ? "" : Hash("e\0" + email),
             IdpSession = session.IdpSession.Length == 0 ? "" : Hash("i\0" + session.IdpSession),
             Until = until,
-            Tracked = now,
+            Tracked = TrackClock?.Invoke() ?? now,
         };
         var dropped = new List<(string Slot, string Sealed)>();
         lock (_gate)
@@ -207,6 +210,27 @@ public sealed class MemorySessionIndex
             Drop(slot);
         }
         return Open(slot, found.Sealed);
+    }
+
+    /// <summary>
+    /// Takes the session only while the index still tracks it from at or
+    /// before <paramref name="cutoffMs"/>: false when the local id now holds a
+    /// sign-in tracked after it (re-added since it was selected), which stays.
+    /// True when it was taken, or is no longer held.
+    /// </summary>
+    internal bool TakeIfTrackedBy(string localId, long cutoffMs, out SessionRecord? taken)
+    {
+        var slot = Hash(localId);
+        Held? found;
+        taken = null;
+        lock (_gate)
+        {
+            if (!_sessions.TryGetValue(slot, out found)) return true;
+            if (found.Tracked > cutoffMs) return false;
+            Drop(slot);
+        }
+        taken = Open(slot, found.Sealed);
+        return true;
     }
 
     public bool Contains(string? localId)

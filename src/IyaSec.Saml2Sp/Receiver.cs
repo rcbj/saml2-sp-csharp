@@ -450,8 +450,22 @@ public sealed class SignalsReceiver
                 if (payload.TryGetValue("sub_id", out var subId) && subId != null) subjectSource = subId;
                 else if (pair.Value is Dictionary<string, object?> typed && typed.TryGetValue("subject", out var subject)) subjectSource = subject;
                 var subjectMap = Events.SubjectOf(subjectSource, issuer);
-                var sessions = SessionsFor(pair.Key, subjectMap, Cutoff(payload));
+                var cutoff = Cutoff(payload);
+                var sessions = SessionsFor(pair.Key, subjectMap, cutoff, out var newer);
                 var ends = _endOn.Contains(pair.Key) && sessions.Count > 0;
+                if (ends)
+                {
+                    BeforeEnding?.Invoke();
+                    // The library's own removals first, so the sessions end
+                    // whatever the application's callback does. Each is taken
+                    // only if the index still tracks it from at or before the
+                    // cut-off: a sign-in re-added under the same local id since
+                    // it was selected is newer than the event, and stays.
+                    newer += sessions.RemoveAll(localId => !Forget(localId, cutoff));
+                    ends = sessions.Count > 0;
+                }
+                // One line per event, a count only, so a lagging clock or a wrong iat shows.
+                if (newer > 0) _log.Info("ssf: kept " + newer + " session(s) signed in after the " + pair.Key + " event's cut-off");
                 object? iat = null;
                 if (payload.TryGetValue("iat", out var iatRaw) && iatRaw is long or double) iat = iatRaw;
                 string? txn = payload.TryGetValue("txn", out var txnRaw) && txnRaw is string txnText ? txnText : null;
@@ -468,10 +482,8 @@ public sealed class SignalsReceiver
                 };
                 if (ends)
                 {
-                    // The library's own removals first, so the sessions end
-                    // whatever the application's callback does; a callback
-                    // that fails is logged, and the SET is still acknowledged.
-                    foreach (var localId in sessions) Forget(localId);
+                    // A callback that fails is logged, and the SET is still
+                    // acknowledged.
                     try
                     {
                         var failure = _onEnd(sessions, signal);
@@ -513,7 +525,7 @@ public sealed class SignalsReceiver
 
     // The latest tracked time (Unix ms) a session an event ends may have:
     // min(iat, arrival) + 60 s, so a SET delivered late does not end a sign-in
-    // made after the event. A missing or out-of-range iat counts
+    // made after the event. A missing, non-numeric or out-of-range iat counts
     // as the arrival.
     internal static long Cutoff(Dictionary<string, object?> payload)
     {
@@ -529,12 +541,12 @@ public sealed class SignalsReceiver
         return at + 60_000;
     }
 
-    List<string> SessionsFor(string eventType, Dictionary<string, string> subject, long cutoffMs)
+    // The sessions an event names that the index tracked at or before the
+    // cut-off; how many it left out for being newer is the caller's to log.
+    List<string> SessionsFor(string eventType, Dictionary<string, string> subject, long cutoffMs, out int excluded)
     {
         var found = SessionsFor(eventType, subject);
-        var excluded = found.RemoveAll(localId => _index.TrackedAt(localId) is { } tracked && tracked > cutoffMs);
-        // One line, a count only, so a lagging clock or a wrong iat shows.
-        if (excluded > 0) _log.Info("ssf: kept " + excluded + " session(s) signed in after the " + eventType + " event's cut-off");
+        excluded = found.RemoveAll(localId => _index.TrackedAt(localId) is { } tracked && tracked > cutoffMs);
         return found;
     }
 
@@ -771,6 +783,20 @@ public sealed class SignalsReceiver
     {
     }
 #endif
+
+    // Called between selecting the sessions an event ends and ending them;
+    // a test re-adds a sign-in there.
+    internal Action? BeforeEnding { get; set; }
+
+    bool Forget(string localId, long cutoffMs)
+    {
+        lock (_trackGate)
+        {
+            if (!_index.TakeIfTrackedBy(localId, cutoffMs, out var record)) return false;
+            if (record != null) SubjectsGone(record);
+            return true;
+        }
+    }
 
     void Forget(string localId)
     {

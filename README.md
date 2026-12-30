@@ -55,7 +55,7 @@ receiver.Start();
 receiver.Stop();
 ```
 
-The receiver discovers the transmitter, keeps one poll stream (`urn:ietf:rfc:8936`), and verifies each Security Event Token against the published JWKS. `Stop` waits until a poll already running has finished. By default a session ends on `session-revoked`, `account-disabled`, `account-purged`, `credential-compromise`, and `sessions-revoked`. Only session-revoked narrows to the session its subject names. Any other of these events ends every session of the person; when its subject names only a provider session, it ends every session of the people who own that provider session's sessions, and that provider session's own sessions. A bare `opaque` subject names the person. An event ends only sessions tracked at or before `min(iat, arrival) + 60 s`, so a late one keeps a newer sign-in.
+The receiver discovers the transmitter, keeps one poll stream (`urn:ietf:rfc:8936`), and verifies each Security Event Token against the published JWKS. `Stop` waits until a poll already running has finished. By default a session ends on `session-revoked`, `account-disabled`, `account-purged`, `credential-compromise`, and `sessions-revoked`. Only session-revoked narrows to the session its subject names. Any other of these events ends every session of the person; when its subject names only a provider session, it ends every session of the people who own that provider session's sessions, and that provider session's own sessions. A bare `opaque` subject names the person. An event ends only sessions tracked at or before `min(iat, arrival) + 60 s`, so a late one keeps a newer sign-in. A missing, non-numeric or out-of-range `iat` counts as the arrival.
 
 ## Thread safety
 
