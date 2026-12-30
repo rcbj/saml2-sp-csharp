@@ -217,6 +217,8 @@ public class SsfTests
         receiver.Track("L-x1", LoginOf("xena", "IDP-X1"), null);
         receiver.Track("L-x2", LoginOf("xena", "IDP-X2"), null);
         receiver.SessionIndex.TrackClock = null;
+        // Signed in now, after the cut-off: left out when the sessions are selected.
+        receiver.Track("L-x3", LoginOf("xena", "IDP-X3"), null);
         receiver.BeforeEnding = () =>
         {
             // Selected, then signed in again by someone else under the same local id.
@@ -226,7 +228,8 @@ public class SsfTests
         receiver.PollOnce();
         Assert.Equal(new[] { "L-x2" }, ended);
         Assert.Equal(new[] { "L-x1" }, receiver.SessionIndex.ByPerson("urn:uuid:yuri"));
-        lock (log.Lines) Assert.Contains(log.Lines, line => line.Contains("kept 1 session(s)", StringComparison.Ordinal));
+        // One line for the event: the one left out at selection and the one re-added before the end.
+        lock (log.Lines) Assert.Contains("kept 2 session(s)", Assert.Single(log.Lines, line => line.Contains("cut-off", StringComparison.Ordinal)), StringComparison.Ordinal);
     }
 
     [Fact]
