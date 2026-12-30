@@ -263,9 +263,10 @@ public class DemoFlowTests
                     ["application"] = "saml2-sp-demo",
                     ["permitCacheMs"] = 0,
                     ["timeoutMs"] = 2000,
-                    ["pollIntervalMs"] = 60000,
-                    // The PEP's smallest interval: Ready waits for a heartbeat that
-                    // succeeded, and one that did not is retried well within its wait.
+                    // The PEP's smallest intervals. Ready waits for the policy and for a
+                    // heartbeat that succeeded; a pull or a heartbeat that did not is
+                    // retried well within its wait, not after it.
+                    ["pollIntervalMs"] = 1000,
                     ["heartbeatIntervalMs"] = 1000,
                     ["fallbackPollMs"] = 60000,
                 },
@@ -469,9 +470,8 @@ sealed class OrdersPdp : IDisposable
             HttpListenerContext ctx;
             try { ctx = listener.GetContext(); }
             catch { return; }
-            // A thread of its own per request, never the shared pool: other test
-            // classes in this process block pool threads, and a queued answer
-            // could outlast the PEP's timeout.
+            // The handler runs on its own thread, one per request, so a busy
+            // shared pool cannot hold an answer past the PEP's timeout.
             new Thread(() => Handle(ctx)) { IsBackground = true }.Start();
         }
     }
@@ -619,9 +619,8 @@ sealed class VerificationTx : IDisposable
             HttpListenerContext ctx;
             try { ctx = listener.GetContext(); }
             catch { return; }
-            // A thread of its own per request, never the shared pool: other test
-            // classes in this process block pool threads, and a queued answer
-            // could outlast the PEP's timeout.
+            // The handler runs on its own thread, one per request, so a busy
+            // shared pool cannot hold an answer past the PEP's timeout.
             new Thread(() => Handle(ctx)) { IsBackground = true }.Start();
         }
     }
