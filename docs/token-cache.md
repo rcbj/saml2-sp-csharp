@@ -25,7 +25,7 @@ Each record is the envelope `{"v":1,"kid":"…","nonce":"…","ct":"…"}` of `T
 
 **The absolute lifetime must be at least your application's session lifetime.** A session whose assertion carries no `SessionNotOnOrAfter` is tracked for at most `AbsoluteLifetime` (30 days by default). If the application keeps honouring that session longer, a Shared Signals event that names its person after day 30 finds nothing to end. Raise the cap (or set `TimeSpan.Zero`) when your sessions can last longer.
 
-**A session that leaves the index on its own leaves the stream too.** When a record expires, or the bound drops it, the index raises `MemorySessionIndex.Dropped`; the receiver subscribes and, when the person or address has no other tracked session, queues the Remove Subject call that `Untrack` would have sent. No timer runs: expiry is noticed at the next lookup or add.
+**A session that leaves the index on its own leaves the stream too.** When a record expires, or the bound drops it, the index raises `MemorySessionIndex.Dropped`; the receiver subscribes and, when the person or address has no other tracked session, queues the Remove Subject call that `Untrack` would have sent. No timer runs: expiry is noticed at the next lookup or add. The call is queued and sent at the next poll. Whether the person or address has another session is a count kept per hashed person and per hashed address, not a scan, and a removal decides it in one step with the tracking of a new session, so a Remove Subject is never sent after the Add Subject of a session tracked meanwhile. At its bound the index drops an expired session first, otherwise the oldest added.
 
 ## The replay cache
 
@@ -44,3 +44,7 @@ Each record is the envelope `{"v":1,"kid":"…","nonce":"…","ct":"…"}` of `T
 ## Process hardening (opt-in)
 
 The library never changes the host process by itself. `TokenCacheHardening.DisableCoreDumps()` turns core dumps off (Linux `prctl(PR_SET_DUMPABLE, 0)` and `setrlimit(RLIMIT_CORE, 0)`; macOS `setrlimit`; nothing on Windows) and returns whether it could. **It cannot be undone**: it lowers the hard `RLIMIT_CORE` limit to 0 as well, which an unprivileged process cannot raise again, and child processes inherit it.
+
+**The replay cache during an upgrade.** The cache is keyed by `SHA-256(issuer + " " + assertion id)`; earlier versions used that string unhashed. While `ServiceProvider.LegacyReplayKeys` is on (the default), each accepted assertion is checked and recorded under both keys, so in a cache shared by processes of both versions an assertion accepted by either is refused by both. Turn it off once every process runs this version and the older entries have expired.
+
+**The receiver ends the sessions before it calls the application.** For an event that ends sessions, the library removes them from its index first and then calls `onEndSessions`; a callback that fails is logged, and the event is still acknowledged.

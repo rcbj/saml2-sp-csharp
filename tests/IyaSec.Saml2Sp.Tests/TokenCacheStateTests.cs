@@ -87,6 +87,7 @@ public class TokenCacheStateTests
     {
         var store = new Recording();
         var sp = ServiceProvider.Create(World.TestConfig(), "", store);
+        sp.LegacyReplayKeys = false;
         var (assertion, _) = World.SignedAssertion(inResponseTo: "_hashed", nameId: "hashed-user");
         var xml = World.ResponseXml(inResponseTo: "_hashed", assertion: assertion, hasAssertion: true);
         var login = World.PostAcs(sp, xml, "_hashed", null);
@@ -94,6 +95,27 @@ public class TokenCacheStateTests
         Assert.DoesNotContain(login.AssertionId, key);
         Assert.Equal(TokenCacheSlots.Sha256(login.Issuer + " " + login.AssertionId), key);
         var again = Assert.Throws<SamlException>(() => World.PostAcs(sp, xml, "_hashed", null));
+        Assert.Equal("replay", again.Code);
+    }
+
+    [Fact]
+    public void DuringARollingUpgradeAnAssertionAnEarlierVersionAcceptedIsStillAReplay()
+    {
+        Assert.True(ServiceProvider.Create(World.TestConfig(), "", new MemoryReplayCache()).LegacyReplayKeys);
+        // A process of an earlier version recorded the raw key in the shared cache.
+        var (assertion, _) = World.SignedAssertion(inResponseTo: "_legacy", nameId: "legacy-user");
+        var xml = World.ResponseXml(inResponseTo: "_legacy", assertion: assertion, hasAssertion: true);
+        var probe = new Recording();
+        var first = ServiceProvider.Create(World.TestConfig(), "", probe);
+        var login = World.PostAcs(first, xml, "_legacy", null);
+        var raw = login.Issuer + " " + login.AssertionId;
+        // This version records the hashed key, and the raw one so the earlier
+        // version refuses it too.
+        Assert.Equal(new[] { TokenCacheSlots.Sha256(raw), raw }, probe.Seen);
+        var shared = new MemoryReplayCache();
+        shared.CheckAndRecord(raw, DateTimeOffset.UtcNow.AddMinutes(10));
+        var sp = ServiceProvider.Create(World.TestConfig(), "", shared);
+        var again = Assert.Throws<SamlException>(() => World.PostAcs(sp, xml, "_legacy", null));
         Assert.Equal("replay", again.Code);
     }
 
@@ -136,6 +158,76 @@ public class TokenCacheStateTests
         second.Track("L-h1", SsfTests.LoginOf("hal", "IDP-H1"), null);
         Assert.False(bounded.Contains("L-g1"));
         Assert.DoesNotContain((false, "iss_sub", "urn:uuid:gus"), second.SubjectCalls);
+    }
+
+    [Fact]
+    public void TheBoundDropsAnExpiredSessionBeforeALiveOne()
+    {
+        var index = new MemorySessionIndex(2);
+        var dropped = new List<string>();
+        index.Dropped += record => dropped.Add(record.LocalId);
+        index.Add(new SessionRecord { LocalId = "live", Person = "p" });
+        index.Add(new SessionRecord { LocalId = "brief", Person = "q", ExpiresAt = DateTimeOffset.UtcNow.AddMilliseconds(50) });
+        Thread.Sleep(100);
+        index.Add(new SessionRecord { LocalId = "new", Person = "r" });
+        Assert.Equal(new[] { "brief" }, dropped);
+        Assert.True(index.Contains("live"));
+        Assert.True(index.Contains("new"));
+    }
+
+    [Fact]
+    public void DroppingOneSessionSendsNothingWhileThePersonHasAnother()
+    {
+        var index = new MemorySessionIndex();
+        var receiver = SignalsReceiver.Create(new ReceiverOptions
+        {
+            Transmitter = "https://idp.test/ssf",
+            SessionIndex = index,
+            Log = new SsfTests.QuietLog(),
+            OnEndSessions = (_, _) => null,
+        });
+        receiver.Track("L-ivy1", SsfTests.LoginOf("ivy", "IDP-I1"), DateTimeOffset.UtcNow.AddMilliseconds(200));
+        receiver.Track("L-ivy2", SsfTests.LoginOf("ivy", "IDP-I2"), null);
+        Thread.Sleep(300);
+        // L-ivy1 has expired and is dropped at this lookup; L-ivy2 is live.
+        Assert.Single(index.ByPerson("urn:uuid:ivy"));
+        Assert.DoesNotContain(receiver.SubjectCalls, call => !call.Add);
+        receiver.Untrack("L-ivy2");
+        Assert.Contains((false, "iss_sub", "urn:uuid:ivy"), receiver.SubjectCalls);
+        Assert.Contains((false, "email", "ivy@example.com"), receiver.SubjectCalls);
+    }
+
+    [Fact]
+    public void Concurrency_a_remove_subject_is_never_queued_after_the_add_of_a_live_session()
+    {
+        for (var round = 0; round < 200; round++)
+        {
+            var receiver = SignalsReceiver.Create(new ReceiverOptions
+            {
+                Transmitter = "https://idp.test/ssf",
+                SessionIndex = new MemorySessionIndex(),
+                Log = new SsfTests.QuietLog(),
+                OnEndSessions = (_, _) => null,
+            });
+            receiver.Track("L-1", SsfTests.LoginOf("jo", "IDP-J1"), null);
+            using var barrier = new Barrier(2);
+            var untrack = new Thread(() =>
+            {
+                barrier.SignalAndWait();
+                receiver.Untrack("L-1");
+            });
+            var track = new Thread(() =>
+            {
+                barrier.SignalAndWait();
+                receiver.Track("L-2", SsfTests.LoginOf("jo", "IDP-J2"), null);
+            });
+            untrack.Start();
+            track.Start();
+            untrack.Join();
+            track.Join();
+            var last = receiver.SubjectCalls.Last(call => call.Kind == "iss_sub" && call.Value == "urn:uuid:jo");
+            Assert.True(last.Add, "round " + round + ": Remove Subject queued after the Add of a live session");
+        }
     }
 
     [Fact]

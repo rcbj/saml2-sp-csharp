@@ -39,6 +39,15 @@ public sealed class ServiceProvider
 #endif
     readonly IReplayCache _replay;
 
+    /// <summary>
+    /// Whether the replay cache is also checked, and written, under the raw key
+    /// (<c>issuer + " " + assertion id</c>) that versions before the hashed key used. On by
+    /// default, so a cache shared with processes of an earlier version refuses a replay across
+    /// a rolling upgrade; turn it off once every process runs this version and the entries
+    /// under raw keys have expired.
+    /// </summary>
+    public bool LegacyReplayKeys { get; set; } = true;
+
     ServiceProvider(Config config, IReplayCache replay)
     {
         Config = config;
@@ -240,6 +249,7 @@ public sealed class ServiceProvider
             WantAssertionsEncrypted = Config.WantAssertionsEncrypted,
             AllowUnsolicited = Config.AllowUnsolicited,
             Replay = _replay,
+            LegacyReplayKeys = LegacyReplayKeys,
             ExpectedRequestIds = requestIds ?? Array.Empty<string>(),
         };
         var art = First(form.TryGetValue("SAMLart", out var formArt) ? formArt : "", query.TryGetValue("SAMLart", out var queryArt) ? queryArt : "");

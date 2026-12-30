@@ -24,7 +24,7 @@ public sealed class SessionRecord
 /// (30 days by default, <c>0</c> for no cap), checked at read: set that cap to at least the
 /// application's own session lifetime, or a session without <c>SessionNotOnOrAfter</c> stops being
 /// found by a Shared Signals event while the application still honours it. A record that expires
-/// or that the bound drops (the oldest added first) is raised on <see cref="Dropped"/>, which the
+/// or that the bound drops (an expired one first, otherwise the oldest added) is raised on <see cref="Dropped"/>, which the
 /// receiver turns into a Remove Subject as <see cref="SignalsReceiver.Untrack"/> does.
 /// </summary>
 public sealed class MemorySessionIndex
@@ -45,6 +45,14 @@ public sealed class MemorySessionIndex
     // The order sessions were added in: the bound drops the head, and a
     // removal unlinks its node, both in constant time.
     readonly LinkedList<string> _order = new();
+    // The sessions with an expiry, earliest first (an item whose session has
+    // gone or changed is stale and skipped): the bound drops an expired
+    // session before a live one.
+    readonly PriorityQueue<(string Slot, long Until), long> _expiring = new();
+    // How many sessions each hashed person and hashed address has, so "has
+    // this person another session?" costs nothing.
+    readonly Dictionary<string, int> _people = new(StringComparer.Ordinal);
+    readonly Dictionary<string, int> _emails = new(StringComparer.Ordinal);
     readonly int _max;
     readonly TokenCacheOptions _options;
     readonly MemoryCacheKeyProvider _keys = new();
@@ -98,19 +106,81 @@ public sealed class MemorySessionIndex
             if (_sessions.TryGetValue(slot, out var previous))
             {
                 held.Node = previous.Node;
+                Count(previous, -1);
             }
             else
             {
-                while (_sessions.Count >= _max && _order.First is { } oldest)
+                while (_sessions.Count >= _max && Victim(now) is { } victim)
                 {
-                    if (_sessions.TryGetValue(oldest.Value, out var gone)) dropped.Add((oldest.Value, gone.Sealed));
-                    Drop(oldest.Value);
+                    if (_sessions.TryGetValue(victim, out var gone)) dropped.Add((victim, gone.Sealed));
+                    Drop(victim);
                 }
                 held.Node = _order.AddLast(slot);
             }
             _sessions[slot] = held;
+            Count(held, 1);
+            if (until != long.MaxValue) _expiring.Enqueue((slot, until), until);
+            if (_expiring.Count > 2 * _sessions.Count + 1024) Reindex();
         }
         Raise(dropped);
+    }
+
+    // What the bound drops: the session that expired first, when one has;
+    // otherwise the oldest added. Under _gate.
+    string? Victim(long now)
+    {
+        while (_expiring.TryPeek(out var item, out _))
+        {
+            if (!_sessions.TryGetValue(item.Slot, out var held) || held.Until != item.Until)
+            {
+                _expiring.Dequeue();
+                continue;
+            }
+            if (item.Until <= now)
+            {
+                _expiring.Dequeue();
+                return item.Slot;
+            }
+            break;
+        }
+        return _order.First?.Value;
+    }
+
+    void Reindex()
+    {
+        _expiring.Clear();
+        foreach (var (slot, held) in _sessions)
+        {
+            if (held.Until != long.MaxValue) _expiring.Enqueue((slot, held.Until), held.Until);
+        }
+    }
+
+    void Count(Held held, int by)
+    {
+        Bump(_people, held.Person, by);
+        Bump(_emails, held.Email, by);
+    }
+
+    static void Bump(Dictionary<string, int> counts, string key, int by)
+    {
+        if (key.Length == 0) return;
+        var next = counts.GetValueOrDefault(key) + by;
+        if (next <= 0) counts.Remove(key);
+        else counts[key] = next;
+    }
+
+    /// <summary>Whether the index holds a session of this person (an expired one not yet dropped counts).</summary>
+    internal bool HoldsPerson(string person)
+    {
+        var key = Hash("p\0" + person);
+        lock (_gate) return _people.ContainsKey(key);
+    }
+
+    /// <summary>Whether the index holds a session for this address (an expired one not yet dropped counts).</summary>
+    internal bool HoldsEmail(string email)
+    {
+        var key = Hash("e\0" + email.ToLowerInvariant());
+        lock (_gate) return _emails.ContainsKey(key);
     }
 
     public void Remove(string localId)
@@ -188,6 +258,7 @@ public sealed class MemorySessionIndex
     {
         if (!_sessions.Remove(slot, out var held)) return;
         if (held.Node != null) _order.Remove(held.Node);
+        Count(held, -1);
     }
 
     void Raise(List<(string Slot, string Sealed)> dropped)
