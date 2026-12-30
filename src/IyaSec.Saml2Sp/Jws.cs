@@ -1,16 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Iya CyberSecurity Solutions, LLC
 // SPDX-License-Identifier: MIT
 
-using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace IyaSec.Saml;
 
 public static class Jws
 {
-    static readonly Regex B64Url = new("^[A-Za-z0-9_-]*$", RegexOptions.Compiled);
-
     public static (Dictionary<string, object?> Header, Dictionary<string, object?> Payload) VerifyCompact(string token, IReadOnlyList<Dictionary<string, object?>> keys)
     {
         var parts = token.Split('.');
@@ -34,6 +30,14 @@ public static class Jws
         }
         if (header is not Dictionary<string, object?> headerObj || payload is not Dictionary<string, object?> payloadObj)
             throw new SamlException("signature", "the SET's header or payload is not a JSON object");
+        // A date the token library cannot read would fail the signature check
+        // and send the receiver to fetch the keys again: refused here instead,
+        // as a malformed SET.
+        foreach (var claim in new[] { "iat", "nbf", "exp" })
+        {
+            if (payloadObj.TryGetValue(claim, out var date) && !ReadableDate(date))
+                throw new SamlException("validation", "the SET's " + claim + " is a number this receiver cannot read");
+        }
         var alg = headerObj.TryGetValue("alg", out var algRaw) && algRaw is string algText ? algText : "";
         var kty = SignatureAlgorithms.JwsKeyType(alg);
         if (kty == null)
@@ -60,29 +64,30 @@ public static class Jws
             var which = kid.Length == 0 ? "" : " with kid " + kid;
             throw new SamlException("signature", "the transmitter publishes no " + kty + " signing key" + which);
         }
-        var data = Encoding.UTF8.GetBytes(parts[0] + "." + parts[1]);
         var signature = Decode(parts[2], "signature");
-        foreach (var jwk in candidates)
-        {
-            if (SignatureAlgorithms.VerifyJws(alg, name => Text(jwk, name), data, signature)) return (headerObj, payloadObj);
-        }
+        // The key rules stay here, above both providers; JsonWebTokenHandler then parses and
+        // verifies the token with the keys that pass them (JoseProviders, AlgorithmTable).
+        var fitting = candidates
+            .Select(jwk => (Func<string, string?>)(name => Text(jwk, name)))
+            .Where(member => SignatureAlgorithms.JwkFits(alg, member, signature))
+            .ToList();
+        if (JoseProviders.VerifyCompact(token, alg, fitting) >= 0) return (headerObj, payloadObj);
         throw new SamlException("signature", "the SET's signature does not verify against the transmitter's keys");
     }
 
-    static byte[] Decode(string value, string what)
+    // A JSON number the token library reads as a date: an integer, or a
+    // fraction within the range of a 64-bit integer. Any other type is left
+    // to the claim checks.
+    static bool ReadableDate(object? value) => value switch
     {
-        if (!B64Url.IsMatch(value))
-            throw new SamlException("signature", "the SET's " + what + " is not base64url");
-        var pad = (4 - value.Length % 4) % 4;
-        try
-        {
-            return Convert.FromBase64String(value.Replace('-', '+').Replace('_', '/') + new string('=', pad));
-        }
-        catch (FormatException)
-        {
-            throw new SamlException("signature", "the SET's " + what + " is not base64url");
-        }
-    }
+        double fraction => double.IsFinite(fraction) && fraction > -9.2e18 && fraction < 9.2e18,
+        float or decimal => false,
+        _ => true,
+    };
+
+    /// <summary>Strict base64url (RFC 7515 section 2): the URL-safe alphabet, no padding, and zero unused bits.</summary>
+    static byte[] Decode(string value, string what) =>
+        SignatureAlgorithms.B64Url(value) ?? throw new SamlException("signature", "the SET's " + what + " is not base64url");
 
     static string Text(Dictionary<string, object?> obj, string key) =>
         obj.TryGetValue(key, out var value) && value is string text ? text : "";

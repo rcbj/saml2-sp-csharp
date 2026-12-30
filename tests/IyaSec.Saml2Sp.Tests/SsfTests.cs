@@ -46,6 +46,333 @@ public class SsfTests
     }
 
     [Fact]
+    public void AnAccountWideEventWithASessionInItsSubjectEndsEverySessionOfThePerson()
+    {
+        using var stub = new TxStub();
+        var ended = new List<string>();
+        var receiver = SignalsReceiver.Create(new ReceiverOptions
+        {
+            Transmitter = stub.Url,
+            PollIntervalMs = 60000,
+            Log = new QuietLog(),
+            OnEndSessions = (ids, _) => { lock (ended) ended.AddRange(ids); return null; },
+        });
+        receiver.Start();
+        receiver.Stop();
+        receiver.Track("L-d1", LoginOf("dora", "IDP-D1"), null);
+        receiver.Track("L-d2", LoginOf("dora", "IDP-D2"), null);
+        receiver.Track("L-e1", LoginOf("eve", "IDP-E1"), null);
+        Dictionary<string, object?> Complex(string who, string session) =>
+            Map(("format", "complex"), ("user", Map(("format", "iss_sub"), ("iss", stub.Url), ("sub", "urn:uuid:" + who))), ("session", Map(("format", "opaque"), ("id", session))));
+        // session-revoked narrows to the session it names...
+        stub.Put(Events.Event["session_revoked"], Complex("dora", "IDP-D1"));
+        receiver.PollOnce();
+        Assert.Equal(new[] { "L-d1" }, ended);
+        // Acknowledged, so it is not delivered again.
+        receiver.PollOnce();
+        receiver.Track("L-d1", LoginOf("dora", "IDP-D1"), null);
+        ended.Clear();
+        // ...an account-wide event does not, though its subject names one session.
+        stub.Put(Events.Event["account_disabled"], Complex("dora", "IDP-D1"));
+        receiver.PollOnce();
+        Assert.Equal(new[] { "L-d1", "L-d2" }, ended.OrderBy(x => x, StringComparer.Ordinal));
+        Assert.Equal(new[] { "L-e1" }, receiver.SessionIndex.ByPerson("urn:uuid:eve"));
+    }
+
+    [Fact]
+    public void AnAccountWideEventNamingABareOpaqueIdEndsThatPersonsSessions()
+    {
+        using var stub = new TxStub();
+        var ended = new List<string>();
+        var receiver = SignalsReceiver.Create(new ReceiverOptions
+        {
+            Transmitter = stub.Url,
+            PollIntervalMs = 60000,
+            Log = new QuietLog(),
+            OnEndSessions = (ids, _) => { lock (ended) ended.AddRange(ids); return null; },
+        });
+        receiver.Start();
+        receiver.Stop();
+        receiver.Track("L-p1", LoginOf("pia", "IDP-P1"), null);
+        receiver.Track("L-p2", LoginOf("pia", "IDP-P2"), null);
+        receiver.Track("L-q1", LoginOf("quinn", "urn:uuid:pia"), null);
+        stub.Put(Events.Event["account_disabled"], Map(("format", "opaque"), ("id", "urn:uuid:pia")));
+        receiver.PollOnce();
+        // The person's sessions, and not a session whose provider id is that value.
+        Assert.Equal(new[] { "L-p1", "L-p2" }, ended.OrderBy(x => x, StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public void ALateSetKeepsASignInMadeAfterIt()
+    {
+        using var stub = new TxStub();
+        var ended = new List<string>();
+        var log = new InfoLog();
+        var receiver = SignalsReceiver.Create(new ReceiverOptions
+        {
+            Transmitter = stub.Url,
+            PollIntervalMs = 60000,
+            Log = log,
+            OnEndSessions = (ids, _) => { lock (ended) ended.AddRange(ids); return null; },
+        });
+        receiver.Start();
+        receiver.Stop();
+        receiver.Track("L-r1", LoginOf("rhea", "IDP-R1"), null);
+        // Issued ten minutes ago and delivered now: the sign-in made since
+        // is newer than the event and is kept.
+        var tenMinutesAgo = DateTimeOffset.UtcNow.AddMinutes(-10).ToUnixTimeSeconds();
+        stub.Put(Events.Event["account_disabled"], Map(("format", "opaque"), ("id", "urn:uuid:rhea")), iat: tenMinutesAgo);
+        receiver.PollOnce();
+        Assert.Empty(ended);
+        Assert.Equal(new[] { "L-r1" }, receiver.SessionIndex.ByPerson("urn:uuid:rhea"));
+        // One line says how many were kept, and names nobody.
+        lock (log.Lines)
+        {
+            var kept = Assert.Single(log.Lines, line => line.Contains("cut-off", StringComparison.Ordinal));
+            Assert.Contains("kept 1 session(s)", kept, StringComparison.Ordinal);
+            Assert.DoesNotContain("rhea", kept, StringComparison.Ordinal);
+            Assert.DoesNotContain("L-r1", kept, StringComparison.Ordinal);
+        }
+        // A current one ends it.
+        stub.Put(Events.Event["account_disabled"], Map(("format", "opaque"), ("id", "urn:uuid:rhea")));
+        receiver.PollOnce();
+        Assert.Equal(new[] { "L-r1" }, ended);
+    }
+
+    [Fact]
+    public void ALocalIdReusedForAnotherSignInIsTrackedFromTheReuse()
+    {
+        using var stub = new TxStub();
+        var ended = new List<string>();
+        var receiver = SignalsReceiver.Create(new ReceiverOptions
+        {
+            Transmitter = stub.Url,
+            PollIntervalMs = 60000,
+            Log = new QuietLog(),
+            OnEndSessions = (ids, _) => { lock (ended) ended.AddRange(ids); return null; },
+        });
+        receiver.Start();
+        receiver.Stop();
+        receiver.Track("L-u1", LoginOf("uma", "IDP-U1"), null);
+        var first = receiver.SessionIndex.TrackedAt("L-u1");
+        Thread.Sleep(20);
+        // The same sign-in again keeps its first-tracked time.
+        receiver.Track("L-u1", LoginOf("uma", "IDP-U1"), null);
+        Assert.Equal(first, receiver.SessionIndex.TrackedAt("L-u1"));
+        // Another person, or another provider session, under the same local id is new.
+        receiver.Track("L-u1", LoginOf("vera", "IDP-V1"), null);
+        var second = receiver.SessionIndex.TrackedAt("L-u1");
+        Assert.True(second > first);
+        Thread.Sleep(20);
+        receiver.Track("L-u1", LoginOf("vera", "IDP-V2"), null);
+        Assert.True(receiver.SessionIndex.TrackedAt("L-u1") > second);
+    }
+
+    [Fact]
+    public void ASetWhoseIatCannotBeReadIsRefusedAsMalformedWithoutAKeyFetch()
+    {
+        using var stub = new TxStub();
+        var ended = new List<string>();
+        var log = new InfoLog();
+        var receiver = SignalsReceiver.Create(new ReceiverOptions
+        {
+            Transmitter = stub.Url,
+            PollIntervalMs = 60000,
+            Log = log,
+            OnEndSessions = (ids, _) => { lock (ended) ended.AddRange(ids); return null; },
+        });
+        receiver.Start();
+        receiver.Stop();
+        receiver.Track("L-w1", LoginOf("wren", "IDP-W1"), null);
+        var jti = stub.Put(Events.Event["account_disabled"], Map(("format", "opaque"), ("id", "urn:uuid:wren")), iat: 1e300);
+        int fetches;
+        fetches = Volatile.Read(ref stub.JwksFetches);
+        receiver.PollOnce();
+        receiver.PollOnce();
+        Assert.Empty(ended);
+        Assert.Equal(fetches, Volatile.Read(ref stub.JwksFetches));
+        var err = Assert.IsType<Dictionary<string, object?>>(stub.Errs[jti]);
+        Assert.Equal("invalid_request", err["err"]);
+        lock (log.Lines) Assert.Contains(log.Lines, line => line.Contains("iat is a number this receiver cannot read", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ASignInReAddedUnderTheSameLocalIdBeforeTheEndIsKept()
+    {
+        using var stub = new TxStub();
+        var ended = new List<string>();
+        var log = new InfoLog();
+        var receiver = SignalsReceiver.Create(new ReceiverOptions
+        {
+            Transmitter = stub.Url,
+            PollIntervalMs = 60000,
+            Log = log,
+            OnEndSessions = (ids, _) => { lock (ended) ended.AddRange(ids); return null; },
+        });
+        receiver.Start();
+        receiver.Stop();
+        // Both signed in ten minutes ago; the event was issued five minutes ago.
+        var tenMinutesAgo = DateTimeOffset.UtcNow.AddMinutes(-10).ToUnixTimeMilliseconds();
+        receiver.SessionIndex.TrackClock = () => tenMinutesAgo;
+        receiver.Track("L-x1", LoginOf("xena", "IDP-X1"), null);
+        receiver.Track("L-x2", LoginOf("xena", "IDP-X2"), null);
+        receiver.SessionIndex.TrackClock = null;
+        // Signed in now, after the cut-off: left out when the sessions are selected.
+        receiver.Track("L-x3", LoginOf("xena", "IDP-X3"), null);
+        receiver.BeforeEnding = () =>
+        {
+            // Selected, then signed in again by someone else under the same local id.
+            receiver.Track("L-x1", LoginOf("yuri", "IDP-Y1"), null);
+        };
+        stub.Put(Events.Event["account_disabled"], Map(("format", "opaque"), ("id", "urn:uuid:xena")), iat: DateTimeOffset.UtcNow.AddMinutes(-5).ToUnixTimeSeconds());
+        receiver.PollOnce();
+        Assert.Equal(new[] { "L-x2" }, ended);
+        Assert.Equal(new[] { "L-x1" }, receiver.SessionIndex.ByPerson("urn:uuid:yuri"));
+        // One line for the event: the one left out at selection and the one re-added before the end.
+        lock (log.Lines) Assert.Contains("kept 2 session(s)", Assert.Single(log.Lines, line => line.Contains("cut-off", StringComparison.Ordinal)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ASetWithAFractionalIatIsAccepted()
+    {
+        using var stub = new TxStub();
+        var ended = new List<string>();
+        var receiver = SignalsReceiver.Create(new ReceiverOptions
+        {
+            Transmitter = stub.Url,
+            PollIntervalMs = 60000,
+            Log = new QuietLog(),
+            OnEndSessions = (ids, _) => { lock (ended) ended.AddRange(ids); return null; },
+        });
+        receiver.Start();
+        receiver.Stop();
+        receiver.Track("L-f1", LoginOf("fern", "IDP-F1"), null);
+        var jti = stub.Put(Events.Event["account_disabled"], Map(("format", "opaque"), ("id", "urn:uuid:fern")), iat: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0);
+        receiver.PollOnce();
+        receiver.PollOnce();
+        Assert.Equal(new[] { "L-f1" }, ended);
+        Assert.Contains(jti, stub.Acked);
+    }
+
+    [Fact]
+    public void ASetWithAStringIatIsAcceptedAndItsIatCountsAsTheArrival()
+    {
+        using var stub = new TxStub();
+        var ended = new List<string>();
+        var receiver = SignalsReceiver.Create(new ReceiverOptions
+        {
+            Transmitter = stub.Url,
+            PollIntervalMs = 60000,
+            Log = new QuietLog(),
+            OnEndSessions = (ids, _) => { lock (ended) ended.AddRange(ids); return null; },
+        });
+        receiver.Start();
+        receiver.Stop();
+        receiver.Track("L-g1", LoginOf("gale", "IDP-G1"), null);
+        var fetches = Volatile.Read(ref stub.JwksFetches);
+        var jti = stub.Put(Events.Event["account_disabled"], Map(("format", "opaque"), ("id", "urn:uuid:gale")), iat: DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(System.Globalization.CultureInfo.InvariantCulture));
+        receiver.PollOnce();
+        receiver.PollOnce();
+        Assert.Equal(fetches, Volatile.Read(ref stub.JwksFetches));
+        // The token library reads it, so it is not refused; the cut-off takes
+        // the arrival for a non-number, and the session ends.
+        Assert.Equal(new[] { "L-g1" }, ended);
+        Assert.Equal("acked:" + jti, (stub.Acked.Contains(jti) ? "acked:" : "errs:" + System.Text.Json.JsonSerializer.Serialize(stub.Errs.GetValueOrDefault(jti)) + ":") + jti);
+    }
+
+    [Fact]
+    public void TheCutOffIsTheEarlierOfIatAndArrivalPlusAMinute()
+    {
+        var before = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var past = DateTimeOffset.UtcNow.AddMinutes(-10).ToUnixTimeSeconds();
+        Assert.Equal(past * 1000 + 60_000, SignalsReceiver.Cutoff(new() { ["iat"] = past }));
+        foreach (var odd in new object?[] { null, double.NaN, double.PositiveInfinity, -5L, 1e300, "123", (double)(DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeSeconds()) })
+        {
+            var payload = new Dictionary<string, object?>();
+            if (odd != null) payload["iat"] = odd;
+            var cut = SignalsReceiver.Cutoff(payload);
+            Assert.InRange(cut, before + 60_000, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 60_000);
+        }
+    }
+
+    [Fact]
+    public void AnAccountWideEventNamingOnlyAProviderSessionEndsEverySessionOfItsOwners()
+    {
+        using var stub = new TxStub();
+        var ended = new List<string>();
+        var receiver = SignalsReceiver.Create(new ReceiverOptions
+        {
+            Transmitter = stub.Url,
+            PollIntervalMs = 60000,
+            Log = new QuietLog(),
+            OnEndSessions = (ids, _) => { lock (ended) ended.AddRange(ids); return null; },
+        });
+        receiver.Start();
+        receiver.Stop();
+        receiver.Track("L-f1", LoginOf("fay", "IDP-F1"), null);
+        receiver.Track("L-f2", LoginOf("fay", "IDP-F2"), null);
+        receiver.Track("L-g1", LoginOf("gus", "IDP-G1"), null);
+        // A sign-in that named nobody.
+        receiver.Track("L-n1", new SamlLogin { NameId = "", SessionIndex = "IDP-N1", Attributes = new Dictionary<string, List<string>>() }, null);
+        Dictionary<string, object?> Only(string session) => Map(("format", "complex"), ("session", Map(("format", "opaque"), ("id", session))));
+        stub.Put(Events.Event["account_disabled"], Only("IDP-F1"));
+        receiver.PollOnce();
+        Assert.Equal(new[] { "L-f1", "L-f2" }, ended.OrderBy(x => x, StringComparer.Ordinal));
+        Assert.Equal(new[] { "L-g1" }, receiver.SessionIndex.ByPerson("urn:uuid:gus"));
+        // No known owner: the provider session's own sessions.
+        ended.Clear();
+        stub.Put(Events.Event["account_disabled"], Only("IDP-N1"));
+        receiver.PollOnce();
+        Assert.Equal(new[] { "L-n1" }, ended);
+        // A provider session shared by an owner and a sign-in that named
+        // nobody: the owner's sessions and the ownerless one all end.
+        receiver.Track("L-m1", LoginOf("gus", "IDP-M"), null);
+        receiver.Track("L-m2", new SamlLogin { NameId = "", SessionIndex = "IDP-M", Attributes = new Dictionary<string, List<string>>() }, null);
+        ended.Clear();
+        stub.Put(Events.Event["account_disabled"], Only("IDP-M"));
+        receiver.PollOnce();
+        Assert.Equal(new[] { "L-g1", "L-m1", "L-m2" }, ended.OrderBy(x => x, StringComparer.Ordinal));
+        // session-revoked still narrows to the session it names.
+        receiver.Track("L-f1", LoginOf("fay", "IDP-F1"), null);
+        receiver.Track("L-f2", LoginOf("fay", "IDP-F2"), null);
+        ended.Clear();
+        stub.Put(Events.Event["session_revoked"], Only("IDP-F1"));
+        receiver.PollOnce();
+        Assert.Equal(new[] { "L-f1" }, ended);
+    }
+
+    [Fact]
+    public void TheSessionsEndBeforeTheCallbackAndAFailingCallbackStillAcknowledges()
+    {
+        using var stub = new TxStub();
+        var calls = 0;
+        var trackedDuring = true;
+        SignalsReceiver? receiver = null;
+        receiver = SignalsReceiver.Create(new ReceiverOptions
+        {
+            Transmitter = stub.Url,
+            PollIntervalMs = 60000,
+            Log = new QuietLog(),
+            OnEndSessions = (_, _) =>
+            {
+                Interlocked.Increment(ref calls);
+                trackedDuring = receiver!.SessionIndex.ByPerson("urn:uuid:fred").Count > 0;
+                throw new InvalidOperationException("the application failed");
+            },
+        });
+        receiver.Start();
+        receiver.Stop();
+        receiver.Track("L-f1", LoginOf("fred", "IDP-F1"), null);
+        stub.Put(Events.Event["account_disabled"], Map(("format", "iss_sub"), ("iss", stub.Url), ("sub", "urn:uuid:fred")));
+        receiver.PollOnce();
+        receiver.PollOnce();
+        receiver.PollOnce();
+        Assert.Equal(1, calls);
+        Assert.False(trackedDuring);
+        Assert.Empty(receiver.SessionIndex.ByPerson("urn:uuid:fred"));
+    }
+
+    [Fact]
     public void SharedSignals()
     {
         using var stub = new TxStub();
@@ -231,6 +558,14 @@ public class SsfTests
         public void Error(string message) { }
     }
 
+    sealed class InfoLog : ISignalLogger
+    {
+        public readonly List<string> Lines = new();
+        public void Info(string message) { lock (Lines) Lines.Add(message); }
+        public void Warn(string message) { lock (Lines) Lines.Add(message); }
+        public void Error(string message) { lock (Lines) Lines.Add(message); }
+    }
+
     sealed class CollectingLog : ISignalLogger
     {
         readonly List<string> _errors;
@@ -249,6 +584,7 @@ sealed class TxStub : IDisposable
     public readonly Dictionary<string, object?> Errs = new();
     readonly List<Dictionary<string, object?>> _streams = new();
     public int Created { get; private set; }
+    public int JwksFetches;
     public string Url { get; }
     public TaskCompletionSource<bool>? Hold { get; set; }
     public TaskCompletionSource<bool>? Entered { get; set; }
@@ -266,7 +602,7 @@ sealed class TxStub : IDisposable
         Url = _server.Origin;
     }
 
-    public string Put(string eventType, Dictionary<string, object?> subId, Dictionary<string, object?>? extra = null, RSA? key = null, string aud = "", string iss = "")
+    public string Put(string eventType, Dictionary<string, object?> subId, Dictionary<string, object?>? extra = null, RSA? key = null, string aud = "", string iss = "", object? iat = null)
     {
         key ??= World.Tx;
         if (aud.Length == 0) aud = "my-app";
@@ -280,7 +616,7 @@ sealed class TxStub : IDisposable
             ["iss"] = iss,
             ["aud"] = aud,
             ["jti"] = jti,
-            ["iat"] = 1,
+            ["iat"] = iat ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
             ["sub_id"] = subId,
             ["events"] = new Dictionary<string, object?> { [eventType] = ev },
         }, key);
@@ -308,6 +644,7 @@ sealed class TxStub : IDisposable
         }
         if (path == "/jwks")
         {
+            lock (_gate) JwksFetches++;
             Write(ctx, 200, new Dictionary<string, object?> { ["keys"] = new List<object?> { _jwk } });
             return;
         }

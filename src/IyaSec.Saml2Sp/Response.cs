@@ -76,6 +76,7 @@ static class ResponseValidator
         public bool WantAssertionsEncrypted { get; init; }
         public bool AllowUnsolicited { get; init; }
         public IReplayCache Replay { get; init; } = null!;
+        public bool LegacyReplayKeys { get; init; } = true;
         public IReadOnlyList<string> ExpectedRequestIds { get; init; } = Array.Empty<string>();
         public DateTimeOffset Now { get; init; }
     }
@@ -243,7 +244,14 @@ static class ResponseValidator
         if (notOnOrAfterC != null && notOnOrAfterC.Value.ToUnixTimeMilliseconds() > keep)
             keep = notOnOrAfterC.Value.ToUnixTimeMilliseconds();
         keep += skew;
-        if (ctx.Replay.CheckAndRecord(ctx.IdpEntityId + " " + assertionId, DateTimeOffset.FromUnixTimeMilliseconds(keep)))
+        // The cache is keyed by the SHA-256 of the issuer and the id, the same in
+        // every process sharing an application's cache. While LegacyReplayKeys
+        // is on (the default, for a rolling upgrade of a shared cache) the raw
+        // key the earlier versions used is checked and recorded as well, so an
+        // assertion accepted by a process of either version is refused by both.
+        var hashedSeen = ctx.Replay.CheckAndRecord(TokenCacheSlots.Sha256(ctx.IdpEntityId + " " + assertionId), DateTimeOffset.FromUnixTimeMilliseconds(keep));
+        var rawSeen = !hashedSeen && ctx.LegacyReplayKeys && ctx.Replay.CheckAndRecord(ctx.IdpEntityId + " " + assertionId, DateTimeOffset.FromUnixTimeMilliseconds(keep));
+        if (hashedSeen || rawSeen)
             throw new SamlException("replay", "the assertion " + assertionId + " has been accepted before");
         return new SamlLogin
         {
