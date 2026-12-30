@@ -18,6 +18,13 @@ public class TokenCacheStateTests
     static IDictionary Held(MemorySessionIndex index) =>
         (IDictionary)typeof(MemorySessionIndex).GetField("_sessions", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(index)!;
 
+    // What the index test stores, each of which must appear nowhere it keeps.
+    static readonly string[] Plain =
+    {
+        "local-alice-1", "local-alice-2", "local-bob", "urn:uuid:alice", "urn:uuid:bob",
+        "alice@example.com", "bob@example.com", "idp-alice-1", "idp-alice-2", "idp-bob",
+    };
+
     [Fact]
     public void TheSessionIndexIsSealedUnderHashedKeysAndStillFindsEverySession()
     {
@@ -28,14 +35,16 @@ public class TokenCacheStateTests
         foreach (DictionaryEntry entry in Held(index))
         {
             var slot = (string)entry.Key;
-            Assert.DoesNotContain("local", slot);
+            foreach (var plain in Plain) Assert.DoesNotContain(plain, slot, StringComparison.OrdinalIgnoreCase);
             foreach (var field in entry.Value!.GetType().GetFields())
             {
                 var text = Convert.ToString(field.GetValue(entry.Value)) ?? "";
-                Assert.DoesNotContain("alice", text, StringComparison.OrdinalIgnoreCase);
-                Assert.DoesNotContain("bob", text);
-                Assert.DoesNotContain("idp-", text);
-                Assert.DoesNotContain("local-", text);
+                // Each whole identifier stored, never a short piece of one:
+                // the hashes and the ciphertext are random base64url, which
+                // holds a three-letter run such as "bob" in about one run in
+                // three hundred.
+                foreach (var plain in Plain)
+                    Assert.DoesNotContain(plain, text, StringComparison.OrdinalIgnoreCase);
             }
         }
         Assert.Equal(new[] { "local-alice-1", "local-alice-2" }, index.ByPerson("urn:uuid:alice"));
